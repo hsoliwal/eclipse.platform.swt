@@ -316,5 +316,76 @@ void setterBudgetProof() {
     std::cout << "MayaGroupTreeSetterBudget PASS: 100,1000,10000,65536 nodes, "
               << "one changed X setter per scene\n";
 }
+// No native COM calls are skipped until state is fully checked: pending
+// dirty uploads, first group activation, stale/rejected frames and topology
+// changes must all follow the original renderer rather than the fast path.
+void groupedNoopGateProof() {
+    constexpr std::array<Decision, 4> decisions{Decision::Rejected,
+            Decision::Unchanged, Decision::Properties, Decision::Rebuild};
+    int gates = 0;
+    for (Decision decision : decisions)
+        for (int group = 0; group < 2; ++group)
+            for (int pending = 0; pending < 2; ++pending) {
+                const bool eligible = GroupTreePlan::canFastNoop(
+                        decision, group != 0, pending != 0);
+                const bool reference = decision == Decision::Unchanged
+                        && group != 0 && pending == 0;
+                assert(eligible == reference);
+                ++gates;
+            }
+    GroupTreePlan plan;
+    std::vector<GroupTreeNode> nodes{group(1), image(100, 0)};
+    auto decision = plan.stage(nodes.data(), nodes.size(), admits);
+    assert(decision == Decision::Rebuild);
+    assert(!GroupTreePlan::canFastNoop(decision, true, false));
+    assert(plan.accept());
+    decision = plan.stage(nodes.data(), nodes.size(), admits);
+    assert(decision == Decision::Unchanged);
+    assert(GroupTreePlan::canFastNoop(decision, true, false));
+    assert(!GroupTreePlan::canFastNoop(decision, false, false));
+    assert(!GroupTreePlan::canFastNoop(decision, true, true));
+    assert(plan.accept()); // the fast path accepts the validated snapshot
+    nodes[0].x = 8;
+    decision = plan.stage(nodes.data(), nodes.size(), admits);
+    assert(decision == Decision::Properties);
+    assert(!GroupTreePlan::canFastNoop(decision, true, false));
+    assert(plan.accept());
+    nodes[1].id = 101;
+    decision = plan.stage(nodes.data(), nodes.size(), admits);
+    assert(decision == Decision::Rebuild);
+    assert(!GroupTreePlan::canFastNoop(decision, true, false));
+    assert(plan.accept());
+    auto refuseImage = [](std::uint64_t) noexcept { return false; };
+    decision = plan.stage(nodes.data(), nodes.size(), refuseImage);
+    assert(decision == Decision::Rejected);
+    assert(!GroupTreePlan::canFastNoop(decision, true, false));
+    assert(plan.committedValid());
+    plan.invalidate();
+    decision = plan.stage(nodes.data(), nodes.size(), admits);
+    assert(decision == Decision::Rebuild);
+    assert(!GroupTreePlan::canFastNoop(decision, true, false));
+
+    std::uint32_t seed = 0x7A7A5EEDu;
+    std::uint32_t eligibleFrames = 0;
+    for (int i = 0; i < 100000; ++i) {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        const Decision d = decisions[seed & 3u];
+        const bool groupActive = (seed & 4u) != 0;
+        const bool dirty = (seed & 8u) != 0;
+        const bool fast = GroupTreePlan::canFastNoop(d, groupActive, dirty);
+        assert(fast == (d == Decision::Unchanged && groupActive && !dirty));
+        eligibleFrames += fast;
+    }
+    assert(gates == 16 && eligibleFrames > 0);
+    std::cout << "MayaGroupNoopGate PASS: " << gates
+              << " state combinations, 100000 seeded gates, fast "
+              << eligibleFrames << "\n";
+}
 } // namespace
-int main() { contracts(); differential(); independentOrderOracle(); setterBudgetProof(); }
+int main() {
+    contracts();
+    differential();
+    independentOrderOracle();
+    setterBudgetProof();
+    groupedNoopGateProof();
+}
