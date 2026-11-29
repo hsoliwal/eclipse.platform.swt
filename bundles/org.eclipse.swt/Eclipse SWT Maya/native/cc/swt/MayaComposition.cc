@@ -27,6 +27,7 @@
 #include "MayaDeviceHealth.h"
 #include "MayaFrameDirect.h"
 #include "MayaFrameView.h"
+#include "MayaGroupTreePlan.h"
 #include <cstring>
 #include <limits>
 #include <new>
@@ -70,6 +71,12 @@ struct Layer {
     std::uint64_t accountedSurfaceBytes = 0; // logical BGRA bytes, not GPU residency
 };
 
+struct GroupVisual {
+    std::uint64_t id = 0;
+    IDCompositionVisual *visual = nullptr;
+    IDCompositionEffectGroup *effect = nullptr;
+};
+
 struct Composition {
     jlong token = 0;
     ID3D11Device *d3d = nullptr;
@@ -80,6 +87,11 @@ struct Composition {
     std::uint64_t frameSequence = 0;
     std::vector<Layer *> layers;
     swt_maya::CompositionFrameDelta<Layer> frameDelta;
+    swt_maya::GroupTreePlan groupTree;
+    std::vector<GroupVisual> groupVisuals;
+    IDCompositionVisual *groupRoot = nullptr; // one surface-less group scene root
+    bool groupMode = false;
+    int activeGroupFrame = 0;
     bool pendingSurfaceCommit = false;
     swt_maya::CompositionTelemetry telemetry;
     swt_maya::SurfaceBudget surfaceBudget; // zero cap means opt-out
@@ -118,6 +130,14 @@ HRESULT checkNativeDevice(Composition *composition) noexcept {
     return normalized;
 }
 
+void releaseGroupVisuals(std::vector<GroupVisual> &groups) noexcept {
+    for (GroupVisual &group : groups) {
+        release(group.effect);
+        release(group.visual);
+    }
+    groups.clear();
+}
+
 void destroy(Layer *layer) {
     if (layer->token != 0 && layer->owner) layer->owner->telemetry.retiredLayer();
     // Each layer owns one logical reservation; return it even if a COM or
@@ -141,6 +161,8 @@ void destroy(Composition *c) {
         c->target->SetRoot(nullptr);
         if (c->device) c->device->Commit();
     }
+    releaseGroupVisuals(c->groupVisuals);
+    release(c->groupRoot);
     release(c->root);
     release(c->target);
     release(c->device);
@@ -239,7 +261,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_eclipse_swt_internal_maya_MayaCompos
   (JNIEnv *, jclass, jlong composition) {
     return getComposition(composition)
         ? static_cast<jlong>(swt_maya::CAP_AFFINE_2D | swt_maya::CAP_LOCAL_RECT_CLIP
-                          | swt_maya::CAP_DIRTY_UPLOAD) : 0;
+                          | swt_maya::CAP_DIRTY_UPLOAD | 8u) : 0;
 }
 
 // the layer's pixels: width * height premultiplied ARGB ints, row by row (an int's bytes in memory are B, G, R, A,
@@ -379,6 +401,7 @@ inline void invalidateFrameCache(Composition *c) noexcept {
     // After a failed or interrupted native transaction, the cached scene
     // never becomes authority until a subsequent successful Commit.
     c->frameDelta.invalidate();
+    c->groupTree.invalidate();
     for (Layer *layer : c->layers) {
         layer->committedProperties.invalidate();
         layer->committedScene.invalidate();
@@ -421,6 +444,12 @@ jint applyNativeFrame(Composition *c, const View &view) noexcept {
             layer->seenFrame = generation;
         }
 
+        // A legacy frame must detach all previously grouped child visuals
+        // before attempting to attach any image to the flat composition root.
+        // Preserve current groups until successful Commit, for error recovery.
+        const bool leavingGroups = c->groupMode;
+        if (leavingGroups) c->frameDelta.invalidate();
+
         // The native OS tree is retained. The requested order is staged
         // without mutating the committed order; accept() swaps only after
         // successful Commit and cannot allocate.
@@ -438,6 +467,14 @@ jint applyNativeFrame(Composition *c, const View &view) noexcept {
         const bool sparseZ = plan == ZPlan::Sparse;
         bool changed = reorder || c->pendingSurfaceCommit;
         HRESULT hr = fullZ ? c->root->RemoveAllVisuals() : S_OK;
+        if (leavingGroups && SUCCEEDED(hr) && c->groupRoot)
+            hr = c->groupRoot->RemoveAllVisuals();
+        if (leavingGroups) {
+            for (GroupVisual &group : c->groupVisuals) {
+                if (FAILED(hr)) break;
+                hr = group.visual->RemoveAllVisuals();
+            }
+        }
         if (sparseZ) {
             // Remove moved/departed visuals only; unchanged siblings stay attached.
             for (Layer *old : c->frameDelta.zRemovals()) {
@@ -524,6 +561,11 @@ jint applyNativeFrame(Composition *c, const View &view) noexcept {
             if (failedCommit) c->telemetry.failedCommit();
         }
         if (SUCCEEDED(hr)) {
+            if (leavingGroups) {
+                releaseGroupVisuals(c->groupVisuals);
+                c->groupMode = false;
+                c->groupTree.invalidate();
+            }
             if (changed) c->telemetry.committedFrame(reorder);
             else c->telemetry.noopFrame();
             if (changed) c->pendingSurfaceCommit = false;
@@ -558,9 +600,11 @@ jint applyNativeFrame(Composition *c, const View &view) noexcept {
         return E_FAIL;
     }
 }
+#include "MayaGroupTreeRuntime.h"
 } // namespace
 
-// Original seven-symbol JNI contract remains untouched. JNI array regions
+// Original JNI contract remains untouched; grouped frames use a separate,
+// optional symbol with feature detection and the same typed image handles. JNI array regions
 // are copied before entering DirectComposition, into per-composition scratch
 // that is reused across frames (a nested call copies into its own locals).
 extern "C" JNIEXPORT jint JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nApply
@@ -635,6 +679,62 @@ jint applyDecodedFrame(jlong composition, const Frame &frame) noexcept {
 }
 }
 
+
+/** Additional opt-in group-tree frame: the old _nApply ABI remains intact. */
+extern "C" JNIEXPORT jint JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nApplyGroupTree
+  (JNIEnv *env, jclass, jlong composition, jlongArray identities,
+   jintArray parents, jintArray flags, jfloatArray properties, jint count) {
+    Composition *c = getComposition(composition);
+    if (!c || !identities || !parents || !flags || !properties) return E_POINTER;
+    if (count < 0 || static_cast<std::size_t>(count) > swt_maya::GroupTreePlan::MAX_NODES
+            || env->GetArrayLength(identities) < count
+            || env->GetArrayLength(parents) < count
+            || env->GetArrayLength(flags) < count
+            || env->GetArrayLength(properties) < count * 7) return E_INVALIDARG;
+    try {
+        // JNI regions are copied before COM work; no critical pin spans Commit.
+        const std::size_t size = static_cast<std::size_t>(count);
+        std::vector<jlong> ids(size);
+        std::vector<jint> pi(size), fi(size);
+        std::vector<jfloat> fp(size * 7);
+        if (count) {
+            env->GetLongArrayRegion(identities, 0, count, ids.data());
+            if (env->ExceptionCheck()) return E_FAIL;
+            env->GetIntArrayRegion(parents, 0, count, pi.data());
+            if (env->ExceptionCheck()) return E_FAIL;
+            env->GetIntArrayRegion(flags, 0, count, fi.data());
+            if (env->ExceptionCheck()) return E_FAIL;
+            env->GetFloatArrayRegion(properties, 0, count * 7, fp.data());
+            if (env->ExceptionCheck()) return E_FAIL;
+        }
+        std::vector<swt_maya::GroupTreeNode> nodes(size);
+        for (std::size_t i = 0; i < size; ++i) {
+            const jint flagsValue = fi[i];
+            // Only kind (two bits), visible and clip may be specified.
+            if ((flagsValue & ~0x303) != 0) return E_INVALIDARG;
+            auto &node = nodes[i];
+            node.id = static_cast<std::uint64_t>(ids[i]);
+            node.parent = pi[i];
+            node.kind = static_cast<std::uint8_t>(flagsValue & 3);
+            node.visible = static_cast<std::uint8_t>((flagsValue & 0x100) != 0);
+            node.clipped = static_cast<std::uint8_t>((flagsValue & 0x200) != 0);
+            const std::size_t at = i * 7;
+            node.x = fp[at];
+            node.y = fp[at + 1];
+            node.opacity = fp[at + 2];
+            node.clipLeft = fp[at + 3];
+            node.clipTop = fp[at + 4];
+            node.clipRight = fp[at + 5];
+            node.clipBottom = fp[at + 6];
+        }
+        return applyGroupNativeFrame(c, nodes);
+    } catch (const std::bad_alloc &) {
+        return E_OUTOFMEMORY;
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nRemoveLayer
   (JNIEnv *, jclass, jlong composition, jlong layerHandle) {
     Composition *c = getComposition(composition);
@@ -643,8 +743,30 @@ extern "C" JNIEXPORT void JNICALL Java_org_eclipse_swt_internal_maya_MayaComposi
     for (size_t i = 0; i < c->layers.size(); i++) {
         if (c->layers[i] == layer) {
             c->layers.erase(c->layers.begin() + i);
-            c->root->RemoveVisual(layer->visual);
-            c->device->Commit();
+            // The original layer may belong to a native group, not to root.
+            // Remove exactly that visual from its last committed parent,
+            // keeping all other group contents in place.
+            IDCompositionVisual *parent = c->root;
+            bool present = true;
+            if (c->groupMode) {
+                parent = c->groupRoot;
+                present = false;
+                const auto &current = c->groupTree.committed();
+                for (const auto &node : current) {
+                    if (node.id != static_cast<std::uint64_t>(layerHandle)
+                            || node.kind != swt_maya::GroupTreeNode::Image) continue;
+                    present = true;
+                    if (node.parent >= 0) {
+                        const std::uint64_t parentId = current[
+                                static_cast<std::size_t>(node.parent)].id;
+                        for (const GroupVisual &group : c->groupVisuals)
+                            if (group.id == parentId) { parent = group.visual; break; }
+                    }
+                    break;
+                }
+            }
+            if (present && parent && SUCCEEDED(parent->RemoveVisual(layer->visual)))
+                c->device->Commit();
             // The next frame rebuilds membership and reapplies retained properties.
             // A failed RemoveVisual/Commit must not make cached state authoritative.
             invalidateFrameCache(c);
@@ -736,6 +858,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_eclipse_swt_internal_maya_MayaComposi
   (JNIEnv *, jclass, jlong, jlongArray, jfloatArray, jint) { return -1; }
 extern "C" JNIEXPORT jint JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nApplyScene
   (JNIEnv *, jclass, jlong, jlongArray, jfloatArray, jintArray, jint) { return -1; }
+extern "C" JNIEXPORT jint JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nApplyGroupTree
+  (JNIEnv *, jclass, jlong, jlongArray, jintArray, jintArray, jfloatArray, jint) { return -1; }
 extern "C" JNIEXPORT void JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nRemoveLayer
   (JNIEnv *, jclass, jlong, jlong) {}
 extern "C" JNIEXPORT jint JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nWaitForCommit

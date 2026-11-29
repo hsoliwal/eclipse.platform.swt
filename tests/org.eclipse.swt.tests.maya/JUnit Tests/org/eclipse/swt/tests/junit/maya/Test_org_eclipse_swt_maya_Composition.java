@@ -115,6 +115,60 @@ public class Test_org_eclipse_swt_maya_Composition {
 				&& Math.abs(expected.blue - actual.blue) <= 2, "expected " + expected + ", was " + actual);
 	}
 
+    /**
+     * Required real Windows-DWM test: multiple overlapping child image surfaces
+     * must be composed into one isolated translucent native subtree, not each
+     * blended independently against the shell. Group offsets and legacy return
+     * exercise the same native object ownership and the one-parent COM rule.
+     */
+    @Test
+    public void nestedNativeGroupOpacityClipMoveAndLegacyReturn() {
+        assumeTrue((MayaComposition.capabilities(composition) & MayaComposition.CAP_GROUP_TREE) != 0,
+                "native group transaction requires the opt-in Maya export");
+        long red = layer(OPAQUE_RED), blue = layer(OPAQUE_BLUE);
+        // Group 1 holds Group 2 and one red image; Group 2 holds blue.
+        long[] ids = { 1L, red, 2L, blue };
+        int[] parents = { -1, 0, 0, 2 };
+        int visible = MayaComposition.GROUP_VISIBLE;
+        int[] flags = { MayaComposition.GROUP_NODE_GROUP | visible | MayaComposition.GROUP_CLIPPED,
+                MayaComposition.GROUP_NODE_IMAGE | visible,
+                MayaComposition.GROUP_NODE_GROUP | visible,
+                MayaComposition.GROUP_NODE_IMAGE | visible };
+        float[] properties = {
+                20, 20, 0.5f, 0, 0, 80, 80,
+                0, 0, 1, 0, 0, 0, 0,
+                20, 20, 1, 0, 0, 0, 0,
+                0, 0, 1, 0, 0, 0, 0
+        };
+        paints = 0;
+        assertEquals(0, MayaComposition.applyGroupTree(composition, ids, parents, flags,
+                properties, ids.length));
+        assertEquals(0, MayaComposition._nWaitForCommit(composition));
+        pump(250);
+        assertNear(new RGB(255, 128, 128), screen(30, 30));
+        assertNear(new RGB(128, 128, 255), screen(50, 50)); // isolated group alpha
+        assertEquals(WHITE, screen(105, 30), "group-local clipping excludes overhang");
+        properties[0] = 30; // slide the entire native subtree; no membership rebuild
+        assertEquals(0, MayaComposition.applyGroupTree(composition, ids, parents, flags,
+                properties, ids.length));
+        assertEquals(0, MayaComposition._nWaitForCommit(composition));
+        pump(250);
+        assertEquals(WHITE, screen(25, 25));
+        assertNear(new RGB(255, 128, 128), screen(35, 30));
+        properties[2] = 1; // opaque group property-only update
+        assertEquals(0, MayaComposition.applyGroupTree(composition, ids, parents, flags,
+                properties, ids.length));
+        assertEquals(0, MayaComposition._nWaitForCommit(composition));
+        pump(250);
+        assertEquals(RED, screen(35, 30));
+        assertEquals(BLUE, screen(60, 50));
+        // Legacy API must detach nested group parents before reattaching images.
+        frame(new long[] { red, blue }, 20, 20, 1, 1, 60, 60, 1, 1);
+        assertEquals(RED, screen(30, 30));
+        assertEquals(BLUE, screen(80, 80));
+        assertEquals(0, paints, "native-only Z, alpha and movement repaint no SWT window");
+    }
+
 	@Test
 	public void orderOffsetOpacityAndVisibilityAreCompositedWithoutRepainting() {
 		long red = layer(OPAQUE_RED), blue = layer(OPAQUE_BLUE);

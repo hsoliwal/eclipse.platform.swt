@@ -41,6 +41,10 @@ void contracts() {
     nodes[1].opacity = 0.5f;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
     assert(plan.accept());
+    nodes[1].x = 25.0f;
+    nodes[1].y = -10.0f; // motion is a property delta, never a topology rebuild
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.accept());
     nodes[1].clipped = 1;
     nodes[1].clipRight = 50.0f; nodes[1].clipBottom = 40.0f;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
@@ -68,6 +72,8 @@ void contracts() {
     broken = nodes; broken[0].opacity = std::numeric_limits<float>::quiet_NaN(); requireRejected(plan, broken);
     broken = nodes; broken[0].opacity = -1.0f; requireRejected(plan, broken);
     broken = nodes; broken[0].opacity = 2.0f; requireRejected(plan, broken);
+    broken = nodes; broken[0].x = std::numeric_limits<float>::quiet_NaN(); requireRejected(plan, broken);
+    broken = nodes; broken[0].y = std::numeric_limits<float>::infinity(); requireRejected(plan, broken);
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = -1.0f; requireRejected(plan, broken);
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = std::numeric_limits<float>::infinity(); requireRejected(plan, broken);
     broken = nodes; broken[2].id = 900000; requireRejected(plan, broken);
@@ -111,6 +117,8 @@ void differential() {
             std::swap(desired[static_cast<std::size_t>(i)], desired[static_cast<std::size_t>(j)]);
         }
         desired[1].opacity = static_cast<float>(next() % 101) / 100.0f;
+        desired[1].x = static_cast<float>(next() % 200) - 100.0f;
+        desired[1].y = static_cast<float>(next() % 200) - 100.0f;
         desired[2].clipped = 1;
         desired[2].clipRight = 64.0f;
         desired[2].clipBottom = static_cast<float>(1 + next() % 128);
@@ -127,7 +135,7 @@ void differential() {
                 const auto &x = desired[i], &y = accepted[i];
                 if (x.id != y.id || x.parent != y.parent || x.kind != y.kind
                         || x.visible != y.visible) { expected = Decision::Rebuild; break; }
-                if (x.opacity != y.opacity || x.clipped != y.clipped
+                if (x.opacity != y.opacity || x.x != y.x || x.y != y.y || x.clipped != y.clipped
                         || (x.clipped && (x.clipLeft != y.clipLeft || x.clipTop != y.clipTop
                                 || x.clipRight != y.clipRight || x.clipBottom != y.clipBottom)))
                     expected = Decision::Properties;

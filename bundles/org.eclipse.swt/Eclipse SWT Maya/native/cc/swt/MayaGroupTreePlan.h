@@ -29,6 +29,8 @@ struct GroupTreeNode {
     std::uint8_t visible = 1;
     std::uint8_t clipped = 0;
     float opacity = 1.0f;
+    // Relative to the parent visual. Enables native ribbon and drawer motion.
+    float x = 0.0f, y = 0.0f;
     float clipLeft = 0.0f, clipTop = 0.0f;
     float clipRight = 0.0f, clipBottom = 0.0f;
 };
@@ -52,7 +54,7 @@ private:
                 && a.visible == b.visible;
     }
     static bool sameProperties(const GroupTreeNode &a, const GroupTreeNode &b) noexcept {
-        return a.opacity == b.opacity && a.clipped == b.clipped
+        return a.opacity == b.opacity && a.x == b.x && a.y == b.y && a.clipped == b.clipped
                 && (!a.clipped || (a.clipLeft == b.clipLeft && a.clipTop == b.clipTop
                         && a.clipRight == b.clipRight && a.clipBottom == b.clipBottom));
     }
@@ -81,6 +83,7 @@ public:
                 if (n.id == 0 || (n.kind != GroupTreeNode::Group && n.kind != GroupTreeNode::Image)
                         || n.visible > 1 || n.clipped > 1
                         || !std::isfinite(n.opacity) || n.opacity < 0.0f || n.opacity > 1.0f
+                        || !finiteRange(n.x) || !finiteRange(n.y)
                         || (n.clipped && (!finiteRange(n.clipLeft) || !finiteRange(n.clipTop)
                                 || !finiteRange(n.clipRight) || !finiteRange(n.clipBottom)
                                 || n.clipRight < n.clipLeft || n.clipBottom < n.clipTop))) {

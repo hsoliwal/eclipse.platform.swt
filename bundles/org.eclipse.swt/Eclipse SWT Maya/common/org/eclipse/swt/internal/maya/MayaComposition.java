@@ -138,6 +138,37 @@ public final class MayaComposition {
 		}
 	}
 
+    /** Optional hierarchical group-tree native capability; no legacy API change. */
+    public static final long CAP_GROUP_TREE = 8L;
+    /** Per group/image record: relative X, Y, alpha, clip L/T/R/B. */
+    public static final int GROUP_FLOATS = 7;
+    public static final int GROUP_NODE_GROUP = 1, GROUP_NODE_IMAGE = 2;
+    public static final int GROUP_VISIBLE = 1 << 8, GROUP_CLIPPED = 1 << 9;
+    private static volatile boolean groupTreeUnavailable;
+
+    /**
+     * Explicitly opt-in to a single group-tree DirectComposition transaction.
+     * IDs are native composition-local group IDs (1..2^56-1) or existing typed
+     * Maya image-layer tokens; parents[i] is -1 or the preceding group index.
+     * flags[i] combines GROUP_NODE_* and GROUP_VISIBLE/GROUP_CLIPPED.
+     * Property rows contain relative x, y, opacity and local clip bounds.
+     * Only Windows Maya uses it; older libraries return unsupported (-1).
+     * Clients retain their caller-owned image and SWT widget lifetimes.
+     */
+    public static native int _nApplyGroupTree(long composition, long[] ids, int[] parents,
+            int[] flags, float[] properties, int count);
+
+    public static int applyGroupTree(long composition, long[] ids, int[] parents,
+            int[] flags, float[] properties, int count) {
+        if (groupTreeUnavailable) return -1;
+        try {
+            return _nApplyGroupTree(composition, ids, parents, flags, properties, count);
+        } catch (UnsatisfiedLinkError olderMayaBinary) {
+            groupTreeUnavailable = true;
+            return -1;
+        }
+    }
+
 	/** Optional packet ingress ABI only (not an OS backend capability); absent in older Maya binaries. */
 	public static native int _nFramePacketVersion();
 
