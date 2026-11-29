@@ -63,6 +63,21 @@ inline jint applyGroupNativeFrame(Composition *c,
             return E_INVALIDARG;
         }
     }
+    // No-op frames have already passed device-health, all input validation,
+    // typed image ownership and group-ID namespace checks. Native visuals
+    // remain unchanged, and no surface upload is pending: skip pointer-lane
+    // allocations, COM lookups and repeated legacy cache invalidation.
+    if (swt_maya::GroupTreePlan::canFastNoop(decision, c->groupMode,
+            c->pendingSurfaceCommit)) {
+        if (!c->groupTree.accept()) {
+            invalidateFrameCache(c);
+            c->telemetry.rejectFrame();
+            return E_FAIL;
+        }
+        c->frameDelta.invalidate();
+        c->telemetry.noopFrame();
+        return S_OK;
+    }
     const bool rebuild = decision == Decision::Rebuild || !c->groupMode;
     const bool update = rebuild || decision == Decision::Properties;
     const bool changed = update || c->pendingSurfaceCommit;
