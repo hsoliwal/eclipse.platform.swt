@@ -39,6 +39,8 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaCompositionDeltaTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaSparseZDeltaOracle.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupTreePlan.h'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupFrameScratch.h'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaGroupFrameScratchTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupTreeRuntime.h'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaGroupTreePlanTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFrameDirect.h'
@@ -88,6 +90,8 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaCompositionDeltaTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaSparseZDeltaOracle.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupTreePlan.h'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupFrameScratch.h'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaGroupFrameScratchTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupTreeRuntime.h'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaGroupTreePlanTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFrameDirect.h'
@@ -171,6 +175,17 @@ jobs:
               -fsanitize=address,undefined -fno-omit-frame-pointer \
               "$root/tests/MayaGroupTreePlanTest.cc" -o "/tmp/maya-group-tree-${compiler}"
             ASAN_OPTIONS=detect_leaks=1 "/tmp/maya-group-tree-${compiler}"
+          done
+      - name: C++17 group-frame copied JNI scratch reuse and 100k warm frames
+        shell: bash
+        run: |
+          set -euo pipefail
+          root='bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt'
+          for compiler in g++ clang++; do
+            "$compiler" -std=c++17 -O1 -g -Wall -Wextra -Werror -pedantic \
+              -fsanitize=address,undefined -fno-omit-frame-pointer \
+              "$root/tests/MayaGroupFrameScratchTest.cc" -o "/tmp/maya-group-scratch-${compiler}"
+            ASAN_OPTIONS=detect_leaks=1 "/tmp/maya-group-scratch-${compiler}"
           done
       - name: Typed native handles, allocator ABA and concurrent Display issuance
         shell: bash
