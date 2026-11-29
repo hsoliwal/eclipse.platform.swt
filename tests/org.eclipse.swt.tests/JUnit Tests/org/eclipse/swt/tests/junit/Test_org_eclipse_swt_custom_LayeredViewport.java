@@ -2352,8 +2352,12 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
         private long createdComposition = 1L;
         private int applyResult;
         private long supported;
-        private int capabilityQueries, sceneApplications;
+        private int capabilityQueries, sceneApplications, groupApplications;
+        private int groupApplicationsAtLastRemoval;
         private boolean lastScene;
+        private long[] lastGroupIds = new long[0];
+        private int[] lastGroupParents = new int[0], lastGroupFlags = new int[0];
+        private float[] lastGroupProperties = new float[0];
         private int[] submittedFlagArray, lastFlags = new int[0];
         private Runnable onApply, onCapabilities, onUpload;
         private long[] submittedHandleArray, lastHandles = new long[0];
@@ -2458,10 +2462,36 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
         }
 
         @Override
+        public int applyGroupTree(long composition, long[] ids, int[] parents,
+                int[] flags, float[] properties, int count) {
+            assertEquals(1L, composition);
+            assertTrue(count >= 2 && count <= ids.length && count <= parents.length
+                    && count <= flags.length);
+            assertTrue((long) count * NativeLayers.GROUP_FLOATS <= properties.length);
+            groupApplications++;
+            applications++;
+            lastGroupIds = java.util.Arrays.copyOf(ids, count);
+            lastGroupParents = java.util.Arrays.copyOf(parents, count);
+            lastGroupFlags = java.util.Arrays.copyOf(flags, count);
+            lastGroupProperties = java.util.Arrays.copyOf(properties, count * NativeLayers.GROUP_FLOATS);
+            assertEquals(-1, parents[0]);
+            assertEquals(NativeLayers.GROUP_NODE_GROUP, flags[0] & 3);
+            for (int i = 1; i < count; i++) {
+                assertEquals(0, parents[i], "one logical LayerGroup root owns each image");
+                assertEquals(NativeLayers.GROUP_NODE_IMAGE, flags[i] & 3);
+                assertTrue(pixelsPerLayer.containsKey(ids[i]), "only owned native image handles");
+            }
+            for (int i = 0; i < count * NativeLayers.GROUP_FLOATS; i++)
+                assertTrue(Float.isFinite(properties[i]), "all native group properties must be finite");
+            return applyResult;
+        }
+
+        @Override
         public void removeLayer(long composition, long layer) {
             assertEquals(1L, composition);
             assertNotNull(pixelsPerLayer.remove(layer), "a native layer is freed once");
             removals++;
+            groupApplicationsAtLastRemoval = groupApplications;
         }
 
         @Override
@@ -2504,6 +2534,132 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
             gc.dispose();
         }
         return image;
+    }
+
+    @Test
+    public void testNativeGroupReallocatesChangedImageDimensionsAndRetainsBorrowedOwnership()
+            throws ReflectiveOperationException {
+        RecordingNativeLayers backend = installRecordingNativeLayers();
+        backend.supported = NativeLayers.GROUP_TREE;
+        Image initial = nativeTestImage(8, 8, SWT.COLOR_RED);
+        Image replacement = nativeTestImage(16, 12, SWT.COLOR_BLUE);
+        LayeredViewport.LayerGroup group = viewport.addLayerGroup("native grouped image", 0, 0, 100, 100);
+        var child = group.addImageChild("resizable raster", initial, 4, 6);
+        try {
+            assertTrue(group.setNative(true), "a live composition must probe native GROUP_TREE capability");
+            assertTrue(group.isNative());
+            assertEquals(1, backend.capabilityQueries);
+            assertEquals(1, backend.additions);
+            assertEquals(1, backend.uploads);
+            assertEquals(1, backend.groupApplications);
+            long oldHandle = backend.lastGroupIds[1];
+
+            viewport.beginUpdate();
+            try {
+                child.setImage(replacement);
+                child.setLocalBounds(4, 6, 16, 12);
+                assertEquals(1, backend.groupApplications, "no native frame during a model batch");
+            } finally {
+                viewport.endUpdate();
+            }
+            assertTrue(group.isNative());
+            assertEquals(2, backend.additions, "new source size creates another native surface");
+            assertEquals(1, backend.removals, "old surface released exactly once");
+            assertEquals(2, backend.uploads);
+            assertEquals(2, backend.groupApplicationsAtLastRemoval,
+                    "old native surface is detached only AFTER replacement frame Commit");
+            assertNotEquals(oldHandle, backend.lastGroupIds[1], "new sized pixels use the new handle");
+            assertEquals(16 * 12, backend.pixelsPerLayer.get(backend.lastGroupIds[1]).intValue());
+            assertSame(child, group.hitTestChild(5, 7), "logical picking retains its child identity");
+
+            group.getLayer().setWorldBounds(3, 2, 100, 100);
+            assertTrue(group.isNative(), "a parent slide reuses unchanged image surfaces");
+            assertEquals(2, backend.additions);
+            assertEquals(2, backend.uploads);
+
+            group.setNative(false);
+            assertFalse(group.isNative());
+            assertEquals(2, backend.removals);
+            assertTrue(backend.pixelsPerLayer.isEmpty());
+            assertFalse(initial.isDisposed() || replacement.isDisposed(), "native owns no SWT Image");
+        } finally {
+            if (!viewport.isDisposed()) group.getLayer().remove();
+            initial.dispose();
+            replacement.dispose();
+        }
+    }
+
+    @Test
+    public void testNativeGroupReplacementCommitFailureDisposesOldAndStagedHandlesOnce()
+            throws ReflectiveOperationException {
+        RecordingNativeLayers backend = installRecordingNativeLayers();
+        backend.supported = NativeLayers.GROUP_TREE;
+        Image oldImage = nativeTestImage(8, 8, SWT.COLOR_RED);
+        Image newImage = nativeTestImage(16, 12, SWT.COLOR_BLUE);
+        LayeredViewport.LayerGroup group = viewport.addLayerGroup("failed native replacement", 0, 0, 90, 90);
+        var child = group.addImageChild("raster", oldImage, 0, 0);
+        try {
+            assertTrue(group.setNative(true));
+            assertEquals(1, backend.groupApplications);
+            backend.applyResult = -1; // emulate native commit refusing the staged replacement
+            viewport.beginUpdate();
+            try {
+                child.setImage(newImage);
+                child.setLocalBounds(0, 0, 16, 12);
+            } finally {
+                viewport.endUpdate();
+            }
+            assertFalse(group.isNative(), "failed grouped-frame commit restores CPU painting");
+            assertEquals(1, backend.disposals, "one failed composition frees old and new handles");
+            assertTrue(backend.pixelsPerLayer.isEmpty(), "no native resource survives failed Commit");
+            assertFalse(oldImage.isDisposed() || newImage.isDisposed(),
+                    "native failed commit never disposes borrowed SWT images");
+        } finally {
+            if (!viewport.isDisposed()) group.getLayer().remove();
+            oldImage.dispose();
+            newImage.dispose();
+        }
+    }
+
+    @Test
+    public void testNativeGroupUploadCallbackInvalidationAndExceptionsRetireAllLeases()
+            throws ReflectiveOperationException {
+        RecordingNativeLayers backend = installRecordingNativeLayers();
+        backend.supported = NativeLayers.GROUP_TREE;
+        Image image = nativeTestImage(8, 8, SWT.COLOR_RED);
+        LayeredViewport.LayerGroup group = viewport.addLayerGroup("reentrant group", 0, 0, 80, 80);
+        var child = group.addImageChild("changing child", image, 2, 2);
+        try {
+            backend.onUpload = () -> child.setPainter((gc, context) -> { });
+            assertFalse(group.setNative(true), "callback changed a source into an ineligible painter");
+            assertFalse(group.isNative());
+            assertEquals(1, backend.additions);
+            assertEquals(1, backend.removals);
+            assertEquals(0, backend.groupApplications, "the stale group frame must not be committed");
+            assertTrue(backend.pixelsPerLayer.isEmpty());
+            assertSame(child, group.hitTestChild(3, 3), "software hit testing survives rejection");
+
+            // Defer the replacement edit until the upload-failure hook is
+            // installed. Otherwise setImage would eagerly re-promote the group.
+            viewport.beginUpdate();
+            child.setImage(image);
+            backend.onUpload = () -> { throw new IllegalStateException("injected grouped upload failure"); };
+            assertThrows(IllegalStateException.class, viewport::endUpdate);
+            assertFalse(group.isNative());
+            assertEquals(2, backend.additions);
+            assertEquals(2, backend.removals, "exceptional native upload must release staged leases");
+            assertTrue(backend.pixelsPerLayer.isEmpty());
+
+            assertTrue(group.setNative(true), "failure must not permanently poison the group");
+            assertEquals(3, backend.additions);
+            assertEquals(3, backend.uploads);
+            assertEquals(1, backend.groupApplications);
+            assertFalse(image.isDisposed());
+        } finally {
+            backend.onUpload = null;
+            if (!viewport.isDisposed()) group.getLayer().remove();
+            image.dispose();
+        }
     }
 
     @Test
