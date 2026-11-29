@@ -220,7 +220,7 @@ void setterBudgetProof() {
         assert(plan.propertyDelta(0) == 0);
     }
     std::cout << "MayaGroupTreeSetterBudget PASS: 100,1000,10000,65536 nodes, "
-              << "one changed X setter per scene\\n";
+              << "one changed X setter per scene\n";
 }
 } // namespace
 int main() { contracts(); differential(); setterBudgetProof(); }
