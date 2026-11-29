@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
-name: SWT DOOP List text model contracts (headless)
+name: SWT DOOP List and sparse facade contracts (headless)
 
 on:
   pull_request:
     paths:
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/widgets/VirtualListModel.java'
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/widgets/VirtualListWidth.java'
+      - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/widgets/VirtualItemStorage.java'
+      - 'tests/org.eclipse.swt.tests/JUnit Tests/org/eclipse/swt/tests/junit/Test_VirtualItemStorage.java'
       - 'tests/org.eclipse.swt.tests/JUnit Tests/org/eclipse/swt/tests/junit/Test_VirtualListModel.java'
       - '.github/workflows/doop-list-headless.yml'
   push:
@@ -13,6 +15,8 @@ on:
     paths:
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/widgets/VirtualListModel.java'
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/widgets/VirtualListWidth.java'
+      - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/widgets/VirtualItemStorage.java'
+      - 'tests/org.eclipse.swt.tests/JUnit Tests/org/eclipse/swt/tests/junit/Test_VirtualItemStorage.java'
       - 'tests/org.eclipse.swt.tests/JUnit Tests/org/eclipse/swt/tests/junit/Test_VirtualListModel.java'
       - '.github/workflows/doop-list-headless.yml'
   workflow_dispatch:
@@ -60,7 +64,8 @@ jobs:
             "$common/org/eclipse/swt/widgets/VirtualScrollMetrics.java" \
             "$common/org/eclipse/swt/widgets/VirtualViewportPlanner.java" \
             "$common/org/eclipse/swt/widgets/VirtualListWidth.java" \
-            "$common/org/eclipse/swt/widgets/VirtualListModel.java"
+            "$common/org/eclipse/swt/widgets/VirtualListModel.java" \
+            "$common/org/eclipse/swt/widgets/VirtualItemStorage.java"
       - name: Compile and execute exact JUnit model regression class
         shell: bash
         run: |
@@ -71,10 +76,12 @@ jobs:
             'https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-console-standalone/1.12.2/junit-platform-console-standalone-1.12.2.jar' \
             --output "$junit"
           javac --release 21 -Xlint:all -Werror -cp "$work/classes:$junit" -d "$work/classes" \
-            'tests/org.eclipse.swt.tests/JUnit Tests/org/eclipse/swt/tests/junit/Test_VirtualListModel.java'
+            'tests/org.eclipse.swt.tests/JUnit Tests/org/eclipse/swt/tests/junit/Test_VirtualListModel.java' \
+            'tests/org.eclipse.swt.tests/JUnit Tests/org/eclipse/swt/tests/junit/Test_VirtualItemStorage.java'
           mkdir -p "$work/reports"
           java -Xmx256m -jar "$junit" execute --class-path "$work/classes" \
             --select-class org.eclipse.swt.tests.junit.Test_VirtualListModel \
+            --select-class org.eclipse.swt.tests.junit.Test_VirtualItemStorage \
             --fail-if-no-tests --reports-dir "$work/reports" --details tree
           python3 - "$work/reports" <<'PY'
           from pathlib import Path
@@ -88,14 +95,17 @@ jobs:
               assert all(int(root.attrib.get(k,'0')) == 0 for k in ('failures','errors','skipped')), p
               cases += [e.attrib.get('name') for e in root.iter('testcase')]
           for method in ('hundredMillionLazyRowsUseOnlyMaterializedTextSlots',
-                         'lazyRandomSplicesAndClearsMatchDenseOracle'):
+                         'lazyRandomSplicesAndClearsMatchDenseOracle',
+                         'rangeIterationVisitsOnlyResidentItemsInTheRequestedWindow',
+                         'identityQueriesAgreeWithAFirstMatchScanUnderRandomEdits',
+                         'stateWrittenFromAReleaseCallbackSurvivesTheCompaction'):
               assert method in cases, f'unexecuted DOOP regression: {method}'
-          print(f'SWT_DOOP_LIST_ACTUAL_TESTS_PASS={len(cases)}')
+          print(f'SWT_DOOP_LIST_AND_SPARSE_FACADE_TESTS_PASS={len(cases)}')
           PY
       - name: Publish exact headless JUnit reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: swt-doop-list-headless-junit
+          name: swt-doop-list-and-sparse-headless-junit
           if-no-files-found: warn
           path: ${{ runner.temp }}/doop-list/reports/TEST-*.xml
