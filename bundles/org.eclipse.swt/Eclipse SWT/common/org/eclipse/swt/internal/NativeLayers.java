@@ -33,6 +33,9 @@ public interface NativeLayers {
 	long DIRTY_UPLOAD = 4L;
     /** A native hierarchical group subtree with isolated opacity/clip, if supported. */
     long GROUP_TREE = 8L;
+    /** Native group frame record layout, validated before DirectComposition mutation. */
+    int GROUP_FLOATS = 7, GROUP_NODE_GROUP = 1, GROUP_NODE_IMAGE = 2;
+    int GROUP_VISIBLE = 1 << 8, GROUP_CLIPPED = 1 << 9;
 	/** Number of floats in one {@link #applyScene} record. */
 	int SCENE_FLOATS = 14;
 	/** A scene record contains an active source-pixel clip rectangle. */

@@ -25,7 +25,12 @@ public final class NativeLayersGroupContractProof {
         if (original.capabilities(0) != 0
                 || original.applyGroupTree(0, new long[0], new int[0], new int[0],
                         new float[0], 0) != -1
-                || NativeLayers.GROUP_TREE != 8L) {
+                || NativeLayers.GROUP_TREE != 8L
+                || NativeLayers.GROUP_FLOATS != 7
+                || NativeLayers.GROUP_NODE_GROUP != 1
+                || NativeLayers.GROUP_NODE_IMAGE != 2
+                || NativeLayers.GROUP_VISIBLE != 256
+                || NativeLayers.GROUP_CLIPPED != 512) {
             throw new AssertionError("additive native group default contract changed");
         }
         System.out.println("NativeLayersGroupContractProof PASS: legacy backend remains source/binary-compatible");

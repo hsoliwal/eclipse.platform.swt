@@ -398,3 +398,60 @@ The source JUnit `Test_ViewportLayerPosition` is registered in `AllTests`.
 A standalone OpenJDK 21 model comparison exercised 200,000 exact
 BigInteger cases; separate pinned-plane testing exercised 200,000
 rectangle comparisons. This is not full SWT GUI/pixel/JNI proof.
+
+
+## Opt-in native LayerGroup image composition (2026-11-29, candidate)
+
+`LayerGroup.setNative(true)` now requests the existing platform's optional
+`NativeLayers.applyGroupTree` transaction. This is **opt-in**: the default
+remains the original painted, isolated group; `LayerGroup.isNative()` reports
+only an actually committed native frame. A failed or unsupported request returns
+false, without losing any logical child, pointer event, hit test, accessibility
+identity or application-owned SWT Image. `setNative(false)` drops the native
+surfaces, returns to the original painted group and does not dispose images.
+
+**Native eligibility is intentionally conservative.** The group must be the
+topmost logical Z item; every child must be an SWT Image (no custom painter),
+at its exact source pixel dimensions; the parent must retain the original group
+painter, ordinary blend and no world clip or retained snapshot; zoom and OS
+image scale must both be 1:1; projected offsets and dimensions must be finite
+and within the existing Maya native scene limits. At most one requested group
+per viewport is admitted. Competing native image layers or native SWT child
+Controls—including controls not registered as logical layers—prohibit admission.
+These cases remain painted, avoiding impossible DWM/SWT mixed-Z ordering.
+
+The existing original `LayeredViewport` owns the source-to-native mapping:
+stable logical group ID, child native typed image tokens, borrowed SWT Images,
+primitive growable arrays of IDs/parents/flags/properties, and one native group
+frame per committed change. Child visibility, local bounds, Z-order, image
+replacement and removal reuse the existing child handles where possible.
+In-place image edits follow the normal `Layer.redraw()` invalidation contract.
+Root pan, movement, pinning or alpha can be native property-only frames; a
+change in scale, sibling stack, source-size compatibility, blend or native
+capability tears down the group's image handles and restores painted pixels.
+A device-reset/failure leaves painted content authoritative until explicitly
+retried. The original SWT UI thread owns all work; no extra render thread,
+native child Control or Java wrapper layer was introduced.
+
+The merged Maya DirectComposition native renderer remains responsible for
+validating typed image handles, group IDs, contiguous parent-first tree,
+isolated group opacity/clipping, native image ownership and one COM Commit.
+The bridge uses its existing `GROUP_TREE` capability, `GROUP_FLOATS=7` record
+and native group/image/visibility/clip flags. Older backends inherit an
+unsupported default method, and non-Windows SWT keeps the painted compositor.
+
+The original SWT JUnit test verifies refusal/picking after a mixed paint
+callback and a non-topmost image group. The Maya native pixel test verifies
+opt-in presentation, isolated alpha and translation, and demotion after adding
+a higher-Z painted overlay. All pre-existing native pixel assertions retain
+strict first-read failure classification (MAYA_PIXEL_LATE/PERSISTENT). The same
+native test source includes a syntax correction for seven surplus closing parentheses, eleven
+misplaced diagnostic-message arguments, and a contextual overload.
+
+**HOLD gates:** actual Java/SWT module compile, Maven/OpenRewrite source-first
+fixed-point and drift refusal, Windows MSVC native linked DLL with
+`-Xcheck:jni`, DWM pixel parity, source-sized group uploads, device-loss
+rollback, concurrent Display ownership, disposal/Control mixing tests and
+measured p50/p95/p99 frame latency. Source change alone is not native DWM
+qualification. Native arbitrary nested Java LayerGroup, SVG/HTML layout, and
+non-Windows native group backends remain separate features.
