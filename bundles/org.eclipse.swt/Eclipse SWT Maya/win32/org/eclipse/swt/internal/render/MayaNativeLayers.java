@@ -107,6 +107,12 @@ public final class MayaNativeLayers implements NativeLayers {
 		return MayaComposition.applyScene(composition, layers, packed, flags, count);
 	}
 
+    @Override
+    public int applyGroupTree(long composition, long[] ids, int[] parents,
+            int[] flags, float[] properties, int count) {
+        return MayaComposition.applyGroupTree(composition, ids, parents, flags, properties, count);
+    }
+
 	@Override
 	public void removeLayer(long composition, long layer) {
 		MayaComposition._nRemoveLayer(composition, layer);
