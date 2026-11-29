@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 import org.junit.jupiter.api.Test;
 
@@ -46,7 +47,7 @@ public class Test_VirtualItemStorage {
 	private static final class Storage {
 		private static final Class<?> TYPE;
 		private static final Method PUT, INSERT, REMOVE, REMOVE_RANGE, TRUNCATE, CLEAR, RELEASE_OUTSIDE,
-				INDEX_OF_IDENTITY, STATE_OF_IDENTITY, FLAG_OF_IDENTITY, SIZE;
+				INDEX_OF_IDENTITY, STATE_OF_IDENTITY, FLAG_OF_IDENTITY, SIZE, RANGE_ITERATE;
 		private static final Field PROBES, BUILDS;
 		static {
 			try {
@@ -62,6 +63,8 @@ public class Test_VirtualItemStorage {
 				STATE_OF_IDENTITY = method ("stateOfIdentity", Object.class);
 				FLAG_OF_IDENTITY = method ("flagOfIdentity", Object.class, long.class, boolean.class);
 				SIZE = method ("size");
+				RANGE_ITERATE = method ("forEachIndexedRange", int.class, int.class,
+						Class.forName ("org.eclipse.swt.widgets.VirtualItemStorage$IndexedConsumer"));
 				PROBES = TYPE.getDeclaredField ("identityProbes");
 				BUILDS = TYPE.getDeclaredField ("identityBuilds");
 				PROBES.setAccessible (true);
@@ -111,6 +114,18 @@ public class Test_VirtualItemStorage {
 		long stateOfIdentity (Object value) { return (Long) call (STATE_OF_IDENTITY, value); }
 		void flagOfIdentity (Object value, long mask, boolean enabled) { call (FLAG_OF_IDENTITY, value, mask, enabled); }
 		int size () { return (Integer) call (SIZE); }
+		void forEachIndexedRange (int start, int end, BiConsumer<Integer, Object> onEntry) {
+			Class<?> consumerType = RANGE_ITERATE.getParameterTypes () [2];
+			Object listener = java.lang.reflect.Proxy.newProxyInstance (TYPE.getClassLoader (),
+					new Class<?>[] {consumerType}, (proxy, method, arguments) -> {
+						if ("accept".equals (method.getName ())) {
+							onEntry.accept ((Integer) arguments [0], arguments [1]);
+							return null;
+						}
+						throw new AssertionError ("unexpected callback: " + method.getName ());
+					});
+			call (RANGE_ITERATE, start, end, listener);
+		}
 
 		long probes () {
 			try {
@@ -547,5 +562,49 @@ public class Test_VirtualItemStorage {
 				assertEquals (i, storage.indexOfIdentity (items [i]));
 			}
 		}
+	}
+
+	/**
+	 * Gtk Table.clear and its SetData-in-progress removal guard traverse only the
+	 * sparse materialized slots within a logical range. Large logical gaps must
+	 * not cause unrelated facade creation, visits, or reordered callbacks.
+	 */
+	@Test
+	public void rangeIterationVisitsOnlyResidentItemsInTheRequestedWindow () {
+		Storage storage = new Storage ();
+		int entries = 100_000;
+		Object [] owners = new Object [entries];
+		for (int i = 0; i < entries; i++) {
+			owners [i] = new Object ();
+			storage.put (3 * i, owners [i]);
+		}
+		List<Integer> visited = new ArrayList<> ();
+		storage.forEachIndexedRange (15001, 15031, (index, value) -> {
+			assertSame (owners [index / 3], value, "facade identity at " + index);
+			visited.add (index);
+		});
+		assertEquals (List.of (15003, 15006, 15009, 15012, 15015, 15018, 15021,
+				15024, 15027, 15030), visited);
+		assertEquals (100_000, storage.size (), "iteration must not change residency");
+		visited.clear ();
+		storage.forEachIndexedRange (15001, 15001, (index, value) -> visited.add (index));
+		assertTrue (visited.isEmpty (), "empty window has no callback");
+		assertThrows (IllegalArgumentException.class,
+				() -> storage.forEachIndexedRange (-1, 100, (index, value) -> {}));
+		assertThrows (IllegalArgumentException.class,
+				() -> storage.forEachIndexedRange (5, 4, (index, value) -> {}));
+
+		/* A sparse high index must stay representable with no logical-size allocation. */
+		Object high = new Object ();
+		storage.put (Integer.MAX_VALUE - 1, high);
+		visited.clear ();
+		storage.forEachIndexedRange (Integer.MAX_VALUE - 2, Integer.MAX_VALUE,
+				(index, value) -> {
+					assertSame (high, value);
+					visited.add (index);
+				});
+		assertEquals (List.of (Integer.MAX_VALUE - 1), visited);
+		assertEquals (Integer.MAX_VALUE - 1, storage.indexOfIdentity (high));
+		assertEquals (entries + 1, storage.size ());
 	}
 }
