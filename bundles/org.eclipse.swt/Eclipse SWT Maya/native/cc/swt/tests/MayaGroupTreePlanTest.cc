@@ -4,6 +4,7 @@
  *******************************************************************************/
 #include "../MayaGroupTreePlan.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -77,6 +78,13 @@ void contracts() {
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = -1.0f; requireRejected(plan, broken);
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = std::numeric_limits<float>::infinity(); requireRejected(plan, broken);
     broken = nodes; broken[2].id = 900000; requireRejected(plan, broken);
+    // Parent-before-child and unique IDs are insufficient for an atomic
+    // stacking context: these children re-enter a completed group subtree.
+    requireRejected(plan, {group(1), group(2, 0), image(100, 1),
+            image(101, 0), image(102, 1)});
+    requireRejected(plan, {group(1), image(100, 0), group(2), image(101, 0)});
+    // A sibling group and a nested grandchild stay legal in true DFS order.
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
     assert(plan.committedValid() && plan.committed().size() == nodes.size());
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
     plan.invalidate();
@@ -105,17 +113,30 @@ void differential() {
     };
     std::uint64_t noops = 0, properties = 0, rebuilds = 0, retries = 0;
     for (int step = 0; step < 120000; ++step) {
-        std::vector<GroupTreeNode> desired{group(1), group(2, 0), group(3, 1), group(4)};
-        for (int i = 0; i < 24; ++i) {
-            int parent = static_cast<int>(next() % 4);
-            GroupTreeNode leaf = image(static_cast<std::uint64_t>(100 + i), parent);
-            leaf.visible = static_cast<std::uint8_t>((next() & 3u) != 0u);
-            desired.push_back(leaf);
-        }
-        for (int i = static_cast<int>(desired.size()) - 1; i > 4; --i) {
-            const int j = 4 + static_cast<int>(next() % static_cast<std::uint32_t>(i - 3));
-            std::swap(desired[static_cast<std::size_t>(i)], desired[static_cast<std::size_t>(j)]);
-        }
+        // Make legal DFS-preorder group subtrees while permuting each sibling
+        // region independently. The old arbitrary cross-parent leaf shuffle
+        // admitted a flat Z permutation that no atomic group tree can paint.
+        std::vector<GroupTreeNode> desired{group(1), group(2, 0), group(3, 1)};
+        auto appendLeaves = [&](int parent, int firstId) {
+            std::array<GroupTreeNode, 6> siblings{};
+            for (int i = 0; i < 6; ++i) {
+                siblings[static_cast<std::size_t>(i)] = image(
+                        static_cast<std::uint64_t>(firstId + i), parent);
+                siblings[static_cast<std::size_t>(i)].visible =
+                        static_cast<std::uint8_t>((next() & 3u) != 0u);
+            }
+            for (int i = 5; i > 0; --i) {
+                const int j = static_cast<int>(next() % static_cast<std::uint32_t>(i + 1));
+                std::swap(siblings[static_cast<std::size_t>(i)],
+                        siblings[static_cast<std::size_t>(j)]);
+            }
+            desired.insert(desired.end(), siblings.begin(), siblings.end());
+        };
+        appendLeaves(2, 100); // grandchild group: indices 3..8
+        appendLeaves(1, 106); // child group: indices 9..14
+        appendLeaves(0, 112); // root's own children: 15..20
+        desired.push_back(group(4)); // a separate root, index 21
+        appendLeaves(21, 118);
         desired[1].opacity = static_cast<float>(next() % 101) / 100.0f;
         desired[1].x = static_cast<float>(next() % 200) - 100.0f;
         desired[1].y = static_cast<float>(next() % 200) - 100.0f;
@@ -141,6 +162,16 @@ void differential() {
                     expected = Decision::Properties;
             }
         }
+        if (step % 97 == 0) {
+            auto interrupted = desired;
+            // Both parents precede both children, but swapping children at
+            // indices 3 and 9 interleaves group 3 with its parent's own child.
+            std::swap(interrupted[3], interrupted[9]);
+            assert(planner.stage(interrupted.data(), interrupted.size(), admits)
+                    == Decision::Rejected);
+            assert(!planner.stagedValid());
+            assert(planner.committedValid() == valid);
+        }
         const Decision actual = planner.stage(desired.data(), desired.size(), admits);
         assert(actual == expected);
         switch (actual) {
@@ -164,5 +195,69 @@ void differential() {
               << " properties " << properties << " rebuilds " << rebuilds
               << " recovery " << retries << "\n";
 }
+// An independent O(N^2) paint-order oracle: after a subtree is exited,
+// no later node may be its descendant. This is intentionally not the
+// production stack algorithm, so it catches off-by-one and stale-stack bugs.
+bool referenceContiguous(const std::vector<GroupTreeNode> &nodes) {
+    for (std::size_t parent = 0; parent < nodes.size(); ++parent) {
+        if (nodes[parent].kind != GroupTreeNode::Group) continue;
+        bool exited = false;
+        for (std::size_t i = parent + 1; i < nodes.size(); ++i) {
+            bool descendant = false;
+            for (int current = nodes[i].parent; current != -1;
+                    current = nodes[static_cast<std::size_t>(current)].parent) {
+                if (current == static_cast<int>(parent)) { descendant = true; break; }
+            }
+            if (descendant && exited) return false;
+            if (!descendant) exited = true;
+        }
+    }
+    return true;
+}
+void independentOrderOracle() {
+    GroupTreePlan planner;
+    const auto owns = [](std::uint64_t id) noexcept { return id >= 100 && id <= 200; };
+    std::uint32_t seed = 0x1729a531u;
+    auto next = [&seed]() noexcept {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    int accepted = 0, refused = 0;
+    std::vector<GroupTreeNode> previous;
+    for (int step = 0; step < 20000; ++step) {
+        // Three nested groups; 18 image children in three consecutive bands.
+        // All IDs and parents remain valid after swapping any two images.
+        std::vector<GroupTreeNode> proposed{group(1), group(2, 0), group(3, 1)};
+        for (int band = 0; band < 3; ++band)
+            for (int j = 0; j < 6; ++j)
+                proposed.push_back(image(static_cast<std::uint64_t>(100 + band * 6 + j),
+                        2 - band));
+        const int first = 3 + static_cast<int>(next() % 18u);
+        const int second = 3 + static_cast<int>(next() % 18u);
+        std::swap(proposed[static_cast<std::size_t>(first)],
+                proposed[static_cast<std::size_t>(second)]);
+        const bool shouldAdmit = referenceContiguous(proposed);
+        const auto result = planner.stage(proposed.data(), proposed.size(), owns);
+        if (shouldAdmit) {
+            assert(result != Decision::Rejected);
+            assert(planner.stagedValid());
+            assert(planner.accept());
+            previous = proposed;
+            ++accepted;
+        } else {
+            assert(result == Decision::Rejected);
+            assert(!planner.stagedValid());
+            assert(planner.committed().size() == previous.size());
+            for (std::size_t i = 0; i < previous.size(); ++i)
+                assert(planner.committed()[i].id == previous[i].id);
+            ++refused;
+        }
+    }
+    assert(accepted > 500 && refused > 500);
+    std::cout << "MayaGroupTreePlan independent paint-order oracle PASS "
+              << accepted << " accepted, " << refused << " refused\n";
+}
 } // namespace
-int main() { contracts(); differential(); }
+int main() { contracts(); differential(); independentOrderOracle(); }
