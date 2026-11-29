@@ -1,0 +1,263 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Synexia and contributors.
+ * SPDX-License-Identifier: Apache-2.0 OR EPL-2.0
+ *******************************************************************************/
+#include "../MayaGroupTreePlan.h"
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+using swt_maya::GroupTreeNode;
+using swt_maya::GroupTreePlan;
+using Decision = GroupTreePlan::Decision;
+
+namespace {
+GroupTreeNode group(std::uint64_t id, int parent = -1, float opacity = 1.0f) {
+    GroupTreeNode n;
+    n.id = id; n.parent = parent; n.opacity = opacity;
+    return n;
+}
+GroupTreeNode image(std::uint64_t id, int parent) {
+    auto n = group(id, parent);
+    n.kind = GroupTreeNode::Image;
+    return n;
+}
+bool admits(std::uint64_t token) noexcept { return token >= 100 && token < 100000; }
+void requireRejected(GroupTreePlan &planner, const std::vector<GroupTreeNode> &value) {
+    assert(planner.stage(value.data(), value.size(), admits) == Decision::Rejected);
+    assert(!planner.stagedValid());
+}
+void contracts() {
+    GroupTreePlan plan;
+    std::vector<GroupTreeNode> nodes{group(1), group(2, 0), image(100, 1), image(101, 0)};
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+    assert(plan.stagedValid() && plan.accept());
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+    assert(plan.accept());
+    nodes[1].opacity = 0.5f;
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.accept());
+    nodes[1].x = 25.0f;
+    nodes[1].y = -10.0f; // motion is a property delta, never a topology rebuild
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.accept());
+    nodes[1].clipped = 1;
+    nodes[1].clipRight = 50.0f; nodes[1].clipBottom = 40.0f;
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.accept());
+    nodes[2].parent = 0;
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+    assert(plan.accept());
+    std::swap(nodes[2], nodes[3]);
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+    assert(plan.accept());
+    nodes[3].visible = 0;
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+    assert(plan.accept());
+    auto broken = nodes;
+    broken[2].id = broken[1].id; requireRejected(plan, broken);
+    broken = nodes; broken[2].parent = 2; requireRejected(plan, broken);
+    broken = nodes; broken[2].parent = 3; requireRejected(plan, broken);
+    broken = nodes; broken[3].parent = 2; requireRejected(plan, broken);
+    broken = nodes; broken[1].parent = 1; requireRejected(plan, broken);
+    broken = nodes; broken[0].parent = -2; requireRejected(plan, broken);
+    broken = nodes; broken[0].id = 0; requireRejected(plan, broken);
+    broken = nodes; broken[1].visible = 2; requireRejected(plan, broken);
+    broken = nodes; broken[1].clipped = 2; requireRejected(plan, broken);
+    broken = nodes; broken[1].kind = 3; requireRejected(plan, broken);
+    broken = nodes; broken[0].opacity = std::numeric_limits<float>::quiet_NaN(); requireRejected(plan, broken);
+    broken = nodes; broken[0].opacity = -1.0f; requireRejected(plan, broken);
+    broken = nodes; broken[0].opacity = 2.0f; requireRejected(plan, broken);
+    broken = nodes; broken[0].x = std::numeric_limits<float>::quiet_NaN(); requireRejected(plan, broken);
+    broken = nodes; broken[0].y = std::numeric_limits<float>::infinity(); requireRejected(plan, broken);
+    broken = nodes; broken[0].clipped = 1; broken[0].clipRight = -1.0f; requireRejected(plan, broken);
+    broken = nodes; broken[0].clipped = 1; broken[0].clipRight = std::numeric_limits<float>::infinity(); requireRejected(plan, broken);
+    broken = nodes; broken[2].id = 900000; requireRejected(plan, broken);
+    // Parent-before-child and unique IDs are insufficient for an atomic
+    // stacking context: these children re-enter a completed group subtree.
+    requireRejected(plan, {group(1), group(2, 0), image(100, 1),
+            image(101, 0), image(102, 1)});
+    requireRejected(plan, {group(1), image(100, 0), group(2), image(101, 0)});
+    // A sibling group and a nested grandchild stay legal in true DFS order.
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+    assert(plan.committedValid() && plan.committed().size() == nodes.size());
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+    plan.invalidate();
+    assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+    assert(plan.accept());
+    assert(!plan.accept());
+    std::vector<GroupTreeNode> deep;
+    for (int i = 0; i < 33; ++i) deep.push_back(group(i + 1, i - 1));
+    requireRejected(plan, deep);
+    assert(plan.stage(nullptr, 1, admits) == Decision::Rejected);
+    assert(plan.stage(nullptr, GroupTreePlan::MAX_NODES + 1, admits) == Decision::Rejected);
+    assert(plan.stage(nullptr, 0, admits) == Decision::Rebuild);
+    assert(plan.accept());
+}
+
+void differential() {
+    GroupTreePlan planner;
+    std::vector<GroupTreeNode> accepted;
+    bool valid = false;
+    std::uint32_t seed = 0xC0FFEE77u;
+    auto next = [&seed]() noexcept {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    std::uint64_t noops = 0, properties = 0, rebuilds = 0, retries = 0;
+    for (int step = 0; step < 120000; ++step) {
+        // Make legal DFS-preorder group subtrees while permuting each sibling
+        // region independently. The old arbitrary cross-parent leaf shuffle
+        // admitted a flat Z permutation that no atomic group tree can paint.
+        std::vector<GroupTreeNode> desired{group(1), group(2, 0), group(3, 1)};
+        auto appendLeaves = [&](int parent, int firstId) {
+            std::array<GroupTreeNode, 6> siblings{};
+            for (int i = 0; i < 6; ++i) {
+                siblings[static_cast<std::size_t>(i)] = image(
+                        static_cast<std::uint64_t>(firstId + i), parent);
+                siblings[static_cast<std::size_t>(i)].visible =
+                        static_cast<std::uint8_t>((next() & 3u) != 0u);
+            }
+            for (int i = 5; i > 0; --i) {
+                const int j = static_cast<int>(next() % static_cast<std::uint32_t>(i + 1));
+                std::swap(siblings[static_cast<std::size_t>(i)],
+                        siblings[static_cast<std::size_t>(j)]);
+            }
+            desired.insert(desired.end(), siblings.begin(), siblings.end());
+        };
+        appendLeaves(2, 100); // grandchild group: indices 3..8
+        appendLeaves(1, 106); // child group: indices 9..14
+        appendLeaves(0, 112); // root's own children: 15..20
+        desired.push_back(group(4)); // a separate root, index 21
+        appendLeaves(21, 118);
+        desired[1].opacity = static_cast<float>(next() % 101) / 100.0f;
+        desired[1].x = static_cast<float>(next() % 200) - 100.0f;
+        desired[1].y = static_cast<float>(next() % 200) - 100.0f;
+        desired[2].clipped = 1;
+        desired[2].clipRight = 64.0f;
+        desired[2].clipBottom = static_cast<float>(1 + next() % 128);
+        if (step % 11 == 0 && valid) desired = accepted;
+        if (step % 101 == 0 && !desired.empty()) desired[0].opacity = static_cast<float>(step % 100) / 100.0f;
+        if (step % 311 == 0) {
+            planner.invalidate();
+            valid = false;
+        }
+        Decision expected = valid && desired.size() == accepted.size()
+                ? Decision::Unchanged : Decision::Rebuild;
+        if (expected == Decision::Unchanged) {
+            for (std::size_t i = 0; i < desired.size(); ++i) {
+                const auto &x = desired[i], &y = accepted[i];
+                if (x.id != y.id || x.parent != y.parent || x.kind != y.kind
+                        || x.visible != y.visible) { expected = Decision::Rebuild; break; }
+                if (x.opacity != y.opacity || x.x != y.x || x.y != y.y || x.clipped != y.clipped
+                        || (x.clipped && (x.clipLeft != y.clipLeft || x.clipTop != y.clipTop
+                                || x.clipRight != y.clipRight || x.clipBottom != y.clipBottom)))
+                    expected = Decision::Properties;
+            }
+        }
+        if (step % 97 == 0) {
+            auto interrupted = desired;
+            // Both parents precede both children, but swapping children at
+            // indices 3 and 9 interleaves group 3 with its parent's own child.
+            std::swap(interrupted[3], interrupted[9]);
+            assert(planner.stage(interrupted.data(), interrupted.size(), admits)
+                    == Decision::Rejected);
+            assert(!planner.stagedValid());
+            assert(planner.committedValid() == valid);
+        }
+        const Decision actual = planner.stage(desired.data(), desired.size(), admits);
+        assert(actual == expected);
+        switch (actual) {
+            case Decision::Unchanged: ++noops; break;
+            case Decision::Properties: ++properties; break;
+            case Decision::Rebuild: ++rebuilds; break;
+            default: assert(false);
+        }
+        if (step % 547 == 0) {
+            planner.invalidate();
+            valid = false;
+            ++retries;
+        } else {
+            assert(planner.accept());
+            accepted = desired;
+            valid = true;
+        }
+    }
+    assert(noops > 100 && properties > 0 && rebuilds > 0 && retries > 0);
+    std::cout << "MayaGroupTreePlanTest PASS 120000 frames; noops " << noops
+              << " properties " << properties << " rebuilds " << rebuilds
+              << " recovery " << retries << "\n";
+}
+// An independent O(N^2) paint-order oracle: after a subtree is exited,
+// no later node may be its descendant. This is intentionally not the
+// production stack algorithm, so it catches off-by-one and stale-stack bugs.
+bool referenceContiguous(const std::vector<GroupTreeNode> &nodes) {
+    for (std::size_t parent = 0; parent < nodes.size(); ++parent) {
+        if (nodes[parent].kind != GroupTreeNode::Group) continue;
+        bool exited = false;
+        for (std::size_t i = parent + 1; i < nodes.size(); ++i) {
+            bool descendant = false;
+            for (int current = nodes[i].parent; current != -1;
+                    current = nodes[static_cast<std::size_t>(current)].parent) {
+                if (current == static_cast<int>(parent)) { descendant = true; break; }
+            }
+            if (descendant && exited) return false;
+            if (!descendant) exited = true;
+        }
+    }
+    return true;
+}
+void independentOrderOracle() {
+    GroupTreePlan planner;
+    const auto owns = [](std::uint64_t id) noexcept { return id >= 100 && id <= 200; };
+    std::uint32_t seed = 0x1729a531u;
+    auto next = [&seed]() noexcept {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    int accepted = 0, refused = 0;
+    std::vector<GroupTreeNode> previous;
+    for (int step = 0; step < 20000; ++step) {
+        // Three nested groups; 18 image children in three consecutive bands.
+        // All IDs and parents remain valid after swapping any two images.
+        std::vector<GroupTreeNode> proposed{group(1), group(2, 0), group(3, 1)};
+        for (int band = 0; band < 3; ++band)
+            for (int j = 0; j < 6; ++j)
+                proposed.push_back(image(static_cast<std::uint64_t>(100 + band * 6 + j),
+                        2 - band));
+        const int first = 3 + static_cast<int>(next() % 18u);
+        const int second = 3 + static_cast<int>(next() % 18u);
+        std::swap(proposed[static_cast<std::size_t>(first)],
+                proposed[static_cast<std::size_t>(second)]);
+        const bool shouldAdmit = referenceContiguous(proposed);
+        const auto result = planner.stage(proposed.data(), proposed.size(), owns);
+        if (shouldAdmit) {
+            assert(result != Decision::Rejected);
+            assert(planner.stagedValid());
+            assert(planner.accept());
+            previous = proposed;
+            ++accepted;
+        } else {
+            assert(result == Decision::Rejected);
+            assert(!planner.stagedValid());
+            assert(planner.committed().size() == previous.size());
+            for (std::size_t i = 0; i < previous.size(); ++i)
+                assert(planner.committed()[i].id == previous[i].id);
+            ++refused;
+        }
+    }
+    assert(accepted > 500 && refused > 500);
+    std::cout << "MayaGroupTreePlan independent paint-order oracle PASS "
+              << accepted << " accepted, " << refused << " refused\n";
+}
+} // namespace
+int main() { contracts(); differential(); independentOrderOracle(); }

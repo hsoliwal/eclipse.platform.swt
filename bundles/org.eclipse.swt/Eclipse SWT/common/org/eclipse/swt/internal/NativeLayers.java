@@ -31,6 +31,8 @@ public interface NativeLayers {
 	long LOCAL_RECT_CLIP = 2L;
 	/** The backend supports the optional packed dirty upload. */
 	long DIRTY_UPLOAD = 4L;
+    /** A native hierarchical group subtree with isolated opacity/clip, if supported. */
+    long GROUP_TREE = 8L;
 	/** Number of floats in one {@link #applyScene} record. */
 	int SCENE_FLOATS = 14;
 	/** A scene record contains an active source-pixel clip rectangle. */
@@ -87,6 +89,18 @@ public interface NativeLayers {
 	default int applyScene(long composition, long[] layers, float[] props, int[] flags, int count) {
 		return -1;
 	}
+
+    /**
+     * Optional hierarchical native grouped frame, deliberately additive.
+     * Every old backend inherits unsupported (-1), so classic apply(),
+     * scene frames and native Control ownership retain binary compatibility.
+     * IDs, parent indices, flags and seven floats per record follow Maya's
+     * GROUP_NODE_*, GROUP_VISIBLE and GROUP_CLIPPED contracts.
+     */
+    default int applyGroupTree(long composition, long[] ids, int[] parents,
+            int[] flags, float[] properties, int count) {
+        return -1;
+    }
 
 	/** Removes and frees a layer. */
 	void removeLayer(long composition, long layer);

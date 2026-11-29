@@ -261,3 +261,80 @@ argument-direction divergence. Native Win32 pixel/DWM qualification
 remains mandatory; standalone source/model testing is not that result.
 
 No donor or challenge implementation has been copied.
+
+
+## Hierarchical native Maya group-tree preflight (2026-11-29, source-sealed)
+
+This **does not yet render native group visuals**. The existing
+`LayeredViewport.LayerGroup` remains the logical Java owner, and
+`MayaGroupTreePlan.h` provides an opt-in, pure C++17 native frame preflight
+for a later additive, feature-negotiated DirectComposition grouped transaction.
+Existing `MayaComposition._nApply`, `_nApplyScene`, packed frames, native
+Control ownership, JNI exports and observable behavior are unchanged.
+
+An array of primitive `GroupTreeNode` records holds stable nonzero node IDs,
+parent indices (-1 for composition root), group/image kind, visibility, opacity,
+and optional clip rectangles. Group parents must precede descendants. The
+preflight rejects duplicate identity, missing/forward parents, non-group
+parents, depth >32, count >65,536, invalid flags, non-finite/out-of-range
+opacity or clips, and foreign image IDs via a caller-supplied owner predicate.
+There is **no COM mutation during `stage()`**. Its result is `Rejected`,
+`Unchanged`, `Properties`, or `Rebuild`. Only after the future native
+renderer has successfully committed its corresponding transaction may it
+call `accept()`; failures require `invalidate()`.
+
+The independent C++17 test exercises invalid requests, preserve-on-refusal,
+nested group moves, opacity and clip updates, forced cache invalidation and
+120,000 deterministic frame comparisons against a separate reference
+classifier. The exact source image passes GCC/Clang strict C++17 compilation
+and GCC ASan/UBSan locally. Existing native safety CI now includes the test
+with GCC and Clang sanitizers. This is **not** a Win32 pixel, JNI or actual
+nested-native-compositing result.
+
+Next additive native rendering leaf must create surface-less COM group visuals
+without taking ownership of caller SWT Images; map group IDs to stable
+composition-owned native resources; prevalidate all child tokens and ancestors;
+detach every moved visual from its prior parent *before* `AddVisual`; guarantee
+atomic sibling stacking and correctly isolated overlapping group opacity;
+use one compositor Commit; invalidate all caches on partial COM/Commit failure;
+and retain the painted fallback on older or non-Windows backends.
+Microsoft documents these constraints in `IDCompositionVisual::AddVisual`
+and `IDCompositionVisual2::SetOpacityMode`.
+
+Donor categories: DAG/topological ordering, bounded-depth graph validation,
+stable permutation identities, and deterministic differential oracles. No
+third-party algorithm or library implementation is copied.
+
+
+## Optional native Maya grouped-frame JNI transaction (candidate, 2026-11-29)
+
+This stacked, opt-in native renderer follows the source-sealed C++17 group
+preflight and preserves all legacy Maya JNI descriptors and SWT public widgets.
+`MayaComposition.applyGroupTree` passes packed primitive groups and borrowed
+typed image-layer handles to one DirectComposition frame, with parent-first
+preflight, bounded depth/count, checked identifiers, normalized local offsets,
+group clips and isolated group opacity. Unsupported older DLLs return -1 and
+the application's painted `LayerGroup` remains authoritative.
+
+The actual native transaction creates surface-less group visuals, detaches
+existing image children from old root/group parents before reassignment,
+attaches ordered siblings bottom-to-top, and commits once. A successful frame
+publishes its retained group state; a failure invalidates the cached state and
+requires a new validated frame. Switching back to old `_nApply` detaches group
+visuals and reattaches original images, maintaining one-parent COM ownership.
+`IDCompositionVisual2::SetOpacityMode(LAYER)` is used when available, and
+Windows' documented default LAYER behavior is retained otherwise. This is not
+a new SWT native Control ownership or image allocation mechanism.
+
+The original MayaComposition JUnit class gains a Win32 pixel oracle for
+overlapping isolated group alpha, clipping, relative movement, repeated
+group property updates and legacy flat-frame recovery. On non-Windows,
+the new entrypoint is an explicit unsupported native stub. Existing HWND,
+D3D11/COM, image surface budget and checked JNI transport remain unchanged.
+
+**Merge gates:** exact-source Maven/OpenRewrite replay and fixed-point refusal,
+Windows MSVC compilation, physical DirectComposition pixels in one process,
+`-Xcheck:jni`, device loss and failed Commit recovery, native handle counts
+and p50/p95 frame timing. No GTK, macOS, iOS, Android or full HTML support is
+inferred from the Windows implementation. Any OS conditional compilation or
+Windows pixel test that has not run must be reported as not verified.
