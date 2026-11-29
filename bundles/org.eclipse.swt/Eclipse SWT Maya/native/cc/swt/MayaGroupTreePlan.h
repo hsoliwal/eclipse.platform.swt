@@ -6,6 +6,7 @@
 #define SWT_MAYA_GROUP_TREE_PLAN_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -76,6 +77,12 @@ public:
             depths_.clear();
             sortedIds_.reserve(count);
             depths_.reserve(count);
+            // A native group is one atomic sibling. Its descendants must form
+            // a contiguous depth-first interval; parent-before-child alone
+            // would permit an unrelated layer between two group children.
+            // This fixed 32-entry stack adds no per-frame heap allocation.
+            std::array<std::int32_t, MAX_DEPTH> openGroups{};
+            std::int32_t open = 0;
             for (std::size_t i = 0; i < count; i++) {
                 const GroupTreeNode &n = requested_[i];
                 if (n.id == 0 || (n.kind != GroupTreeNode::Group && n.kind != GroupTreeNode::Image)
@@ -88,18 +95,32 @@ public:
                     return Decision::Rejected;
                 }
                 std::int32_t depth = 1;
+                std::int32_t parentDepth = 0;
                 if (n.parent != -1) {
                     if (n.parent < 0 || static_cast<std::size_t>(n.parent) >= i
                             || requested_[static_cast<std::size_t>(n.parent)].kind != GroupTreeNode::Group) {
                         requested_.clear();
                         return Decision::Rejected;
                     }
-                    depth = depths_[static_cast<std::size_t>(n.parent)] + 1;
+                    parentDepth = depths_[static_cast<std::size_t>(n.parent)];
+                    depth = parentDepth + 1;
                     if (depth > MAX_DEPTH) {
                         requested_.clear();
                         return Decision::Rejected;
                     }
                 }
+                // Once an ancestor's subtree closes, re-entering it would
+                // violate CSS/SVG stacking-context atomicity. Checking the
+                // immediate open parent also catches noncontiguous descendants
+                // of an ancestor in a single O(1) check per node.
+                if (parentDepth > open || (parentDepth != 0
+                        && openGroups[static_cast<std::size_t>(parentDepth - 1)] != n.parent)) {
+                    requested_.clear();
+                    return Decision::Rejected;
+                }
+                open = parentDepth;
+                if (n.kind == GroupTreeNode::Group)
+                    openGroups[static_cast<std::size_t>(open++)] = static_cast<std::int32_t>(i);
                 if (n.kind == GroupTreeNode::Image && !ownsImage(n.id)) {
                     requested_.clear();
                     return Decision::Rejected;
