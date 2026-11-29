@@ -145,6 +145,41 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
     }
 
     @Test
+    public void testNativeLayerGroupPreservesPaintedFallbackForMixedAndNonTopmostContent() {
+        LayeredViewport.LayerGroup painted = viewport.addLayerGroup("mixed", 0, 0, 100, 100);
+        var shape = painted.addPaintChild("paint callback", 0, 0, 40, 40,
+                (gc, context) -> { });
+        assertFalse(painted.setNative(true), "paint callbacks cannot be silently converted to native images");
+        assertFalse(painted.isNative());
+        assertSame(shape, painted.hitTestChild(10, 10));
+        painted.getLayer().setOpacity(128);
+        assertFalse(painted.isNative(), "a painted group's alpha remains isolated in the SWT compositor");
+        painted.setNative(false);
+
+        Image borrowed = new Image(viewport.getDisplay(), 16, 16);
+        try {
+            LayeredViewport.LayerGroup raster = viewport.addLayerGroup("below overlay", 0, 0, 80, 80);
+            var child = raster.addImageChild("raster", borrowed, 2, 3);
+            Layer above = viewport.addPaintLayer("ordinary painted overlay", 0, 0, 80, 80,
+                    (gc, context) -> { });
+            assertFalse(raster.setNative(true), "Maya visuals cannot interleave under a later painted Z item");
+            assertFalse(raster.isNative());
+            child.setLocalBounds(5, 6, 16, 16);
+            assertSame(child, raster.hitTestChild(8, 9), "logical picking does not move to native code");
+            child.setVisible(false);
+            assertNull(raster.hitTestChild(8, 9));
+            child.setVisible(true);
+            assertSame(child, raster.hitTestChild(8, 9));
+            assertSame(above, viewport.hitTest(8, 9), "the later painted layer retains topmost hit priority");
+            raster.setNative(false);
+            assertFalse(raster.isNative());
+            assertFalse(borrowed.isDisposed(), "the group never owns caller SWT Images");
+        } finally {
+            borrowed.dispose();
+        }
+    }
+
+    @Test
     public void testSnapshotAndRemovedIdentity() {
         Layer first = viewport.addPaintLayer("first", 0, 0, 20, 20, (gc, ctx) -> { });
         Layer second = viewport.addPaintLayer("second", 0, 0, 20, 20, (gc, ctx) -> { });

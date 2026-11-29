@@ -146,6 +146,15 @@ public class Test_org_eclipse_swt_maya_NativeLayers {
 				+ "; zero JNI warnings do not prove OS-composited pixels");
 	}
 
+    /** Preserve the strict initial-pixel assertion while supplying call-site context. */
+    private void assertNativePixelPresented(RGB expected, int x, int y, String context) {
+        try {
+            assertNativePixelPresented(expected, x, y);
+        } catch (AssertionError pixelMismatch) {
+            throw new AssertionError(context + ": " + pixelMismatch.getMessage(), pixelMismatch);
+        }
+    }
+
 	private static void assertNear(RGB expected, RGB actual) {
 		assertTrue(Math.abs(expected.red - actual.red) <= 2 && Math.abs(expected.green - actual.green) <= 2
 				&& Math.abs(expected.blue - actual.blue) <= 2, "expected " + expected + ", was " + actual);
@@ -167,6 +176,45 @@ public class Test_org_eclipse_swt_maya_NativeLayers {
 		}
 	}
 
+    @Test
+    public void topmostImageGroupPromotesToMayaAndDemotesWhenCoveredByPaintedLayer() {
+        LayeredViewport.LayerGroup group = viewport.addLayerGroup("native ribbon", 20, 20, 80, 80);
+        group.addImageChild("red", red, 0, 0);
+        group.addImageChild("blue", blue, 20, 20);
+        shell.open();
+        pump(250);
+        boolean nativeNow = group.setNative(true);
+        if (Boolean.getBoolean("swt.maya.group.required"))
+            assertTrue(nativeNow, "Maya native group capability required by the Windows rig");
+        assumeTrue(nativeNow, "old DLL, non-100% OS zoom or unsupported native group backend");
+        pump(300);
+        assertNativePixelPresented(RED, 25, 25);
+        assertNativePixelPresented(BLUE, 50, 50);
+
+        group.getLayer().setOpacity(128);
+        pump(300);
+        assertNear(new RGB(255, 127, 127), screen(25, 25));
+        assertNear(new RGB(127, 127, 255), screen(50, 50));
+        group.getLayer().setOpacity(255);
+        group.getLayer().setWorldBounds(30, 20, 80, 80);
+        pump(300);
+        assertNativePixelPresented(WHITE, 25, 25);
+        assertNativePixelPresented(RED, 35, 25);
+        assertNativePixelPresented(BLUE, 55, 45);
+
+        // A painted layer later in Z cannot legally lie behind a native
+        // Maya group. Admission is revoked, native images are retired, and
+        // the original logical group is painted at the same pixel geometry.
+        viewport.addPaintLayer("overlay", 0, 0, 120, 120, (gc, ctx) -> { });
+        assertFalse(group.isNative(), "adding a higher painted Z layer revokes native promotion");
+        pump(300);
+        assertNativePixelPresented(RED, 35, 25);
+        assertNativePixelPresented(BLUE, 55, 45);
+        group.setNative(false);
+        assertFalse(group.isNative());
+        assertFalse(red.isDisposed() || blue.isDisposed(), "borrowed SWT images retain application ownership");
+    }
+
 	@Test
 	public void nativeImageLayersChangeWithoutRepaintingTheViewport() {
 		Layer below = viewport.addImageLayer("red", red, 20, 20);
@@ -176,19 +224,19 @@ public class Test_org_eclipse_swt_maya_NativeLayers {
 		assertTrue(below.setNative(true), "maya composites the layer");
 		assertTrue(above.setNative(true));
 		pump(300);
-		assertNativePixelPresented(RED, 25, 25));
-		assertNativePixelPresented(BLUE, 50, 50), "blue above red");
-		assertNativePixelPresented(WHITE, 150, 150));
+		assertNativePixelPresented(RED, 25, 25);
+		assertNativePixelPresented(BLUE, 50, 50, "blue above red");
+		assertNativePixelPresented(WHITE, 150, 150);
 		paints = 0;
 		above.setOpacity(128);
 		pump(300);
 		assertNear(new RGB(128, 0, 127), screen(50, 50)); // half blue over red, blended by the window system
 		below.moveTo(1);
 		pump(300);
-		assertNativePixelPresented(RED, 50, 50), "red now above blue");
+		assertNativePixelPresented(RED, 50, 50, "red now above blue");
 		above.setVisible(false);
 		pump(300);
-		assertNativePixelPresented(WHITE, 70, 70), "hidden");
+		assertNativePixelPresented(WHITE, 70, 70, "hidden");
 		assertEquals(0, paints, "opacity, order and visibility of native layers repaint nothing");
 	}
 
@@ -212,20 +260,20 @@ public class Test_org_eclipse_swt_maya_NativeLayers {
 		assertTrue(layer.setNative(true));
 		viewport.setOrigin(-30, 0);
 		pump(300);
-		assertNativePixelPresented(RED, 55, 25), "a pan moves the native layer");
-		assertNativePixelPresented(WHITE, 25, 25));
+		assertNativePixelPresented(RED, 55, 25, "a pan moves the native layer");
+		assertNativePixelPresented(WHITE, 25, 25);
 		viewport.setZoom(2);
 		pump(300);
 		assertEquals(affineScene, layer.isNative(), "zoom uses advertised affine support or the old painted fallback");
-		assertNativePixelPresented(RED, 150, 50), "presented at twice the size");
+		assertNativePixelPresented(RED, 150, 50, "presented at twice the size");
 		viewport.setZoom(1);
 		pump(300);
 		assertTrue(layer.isNative(), "native again at zoom 1");
-		assertNativePixelPresented(RED, 55, 25));
+		assertNativePixelPresented(RED, 55, 25);
 		layer.setNative(false);
 		pump(300);
 		assertFalse(layer.isNative());
-		assertNativePixelPresented(RED, 55, 25), "painted again, in the same place");
+		assertNativePixelPresented(RED, 55, 25, "painted again, in the same place");
 	}
 
 	@Test
@@ -363,20 +411,20 @@ public class Test_org_eclipse_swt_maya_NativeLayers {
 		assertTrue(row.setNative(true), "maya composites the row");
 		assertTrue(header.setNative(true), "and the pinned header");
 		pump(300);
-		assertNativePixelPresented(BLUE, 20, 70));
+		assertNativePixelPresented(BLUE, 20, 70);
 		viewport.setOrigin(0, 40); // the row scrolls up to 20..60, under the header at 0..40
 		pump(300);
-		assertNativePixelPresented(RED, 20, 10), "the pinned header stays at the top");
-		assertNativePixelPresented(RED, 20, 30), "above the row that scrolled under it");
-		assertNativePixelPresented(BLUE, 20, 50), "the row moved up");
+		assertNativePixelPresented(RED, 20, 10, "the pinned header stays at the top");
+		assertNativePixelPresented(RED, 20, 30, "above the row that scrolled under it");
+		assertNativePixelPresented(BLUE, 20, 50, "the row moved up");
 		viewport.setOrigin(25, 40); // a horizontal pan moves both
 		pump(300);
-		assertNativePixelPresented(RED, 10, 10));
-		assertNativePixelPresented(WHITE, 20, 10), "the header followed the horizontal pan");
+		assertNativePixelPresented(RED, 10, 10);
+		assertNativePixelPresented(WHITE, 20, 10, "the header followed the horizontal pan");
 		assertTrue(header.isNative() && row.isNative(), "still composited by the window system");
 		header.setNative(false);
 		pump(300);
-		assertNativePixelPresented(RED, 10, 10), "painted in the store, pinned in the same place");
-		assertNativePixelPresented(WHITE, 20, 10));
+		assertNativePixelPresented(RED, 10, 10, "painted in the store, pinned in the same place");
+		assertNativePixelPresented(WHITE, 20, 10);
 	}
 }
