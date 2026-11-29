@@ -14,6 +14,7 @@
 #include <new>
 #include <stdexcept>
 #include <vector>
+#include "MayaGroupIdRadix.h"
 
 namespace swt_maya {
 
@@ -56,6 +57,7 @@ private:
     std::vector<GroupTreeNode> committed_;
     std::vector<GroupTreeNode> requested_;
     std::vector<std::uint64_t> sortedIds_;
+    std::vector<std::uint64_t> radixScratch_; // reusable duplicate-check high water
     std::vector<std::int32_t> depths_;
     bool committedValid_ = false;
     bool stagedValid_ = false;
@@ -85,9 +87,7 @@ public:
         try {
             // A null zero-length frame is valid; avoid null pointer arithmetic.
             if (count != 0) requested_.assign(nodes, nodes + count);
-            sortedIds_.clear();
             depths_.clear();
-            sortedIds_.reserve(count);
             depths_.reserve(count);
             // A native group is one atomic sibling. Its descendants must form
             // a contiguous depth-first interval; parent-before-child alone
@@ -138,23 +138,39 @@ public:
                     requested_.clear();
                     return Decision::Rejected;
                 }
-                sortedIds_.push_back(n.id);
                 depths_.push_back(depth);
             }
-            std::sort(sortedIds_.begin(), sortedIds_.end());
-            if (std::adjacent_find(sortedIds_.begin(), sortedIds_.end()) != sortedIds_.end()) {
+            // After validating all current coordinates, ancestry, kind and
+            // image ownership, a structurally identical committed frame
+            // inherits its already-proven unique IDs. No sort is necessary
+            // for unchanged/property-only frames, even at MAX_NODES.
+            if (committedValid_ && requested_.size() == committed_.size()) {
+                bool sameTopology = true;
+                bool propertiesChanged = false;
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (!sameStructure(requested_[i], committed_[i])) {
+                        sameTopology = false;
+                        break;
+                    }
+                    propertiesChanged |= !sameProperties(requested_[i], committed_[i]);
+                }
+                if (sameTopology) {
+                    stagedValid_ = true;
+                    return propertiesChanged ? Decision::Properties : Decision::Unchanged;
+                }
+            }
+            // A structural change must independently prove uniqueness.
+            // Retain std::sort for small sets; use 8-pass unsigned radix
+            // ordering and a reusable primitive lane only for large sets.
+            sortedIds_.clear();
+            sortedIds_.reserve(count);
+            for (const GroupTreeNode &node : requested_) sortedIds_.push_back(node.id);
+            if (!sortAndCheckUniqueGroupIds(sortedIds_, radixScratch_)) {
                 requested_.clear();
                 return Decision::Rejected;
             }
             stagedValid_ = true;
-            if (!committedValid_ || requested_.size() != committed_.size())
-                return Decision::Rebuild;
-            bool propertiesChanged = false;
-            for (std::size_t i = 0; i < count; i++) {
-                if (!sameStructure(requested_[i], committed_[i])) return Decision::Rebuild;
-                propertiesChanged |= !sameProperties(requested_[i], committed_[i]);
-            }
-            return propertiesChanged ? Decision::Properties : Decision::Unchanged;
+            return Decision::Rebuild;
         } catch (const std::bad_alloc &) {
             requested_.clear();
             return Decision::Rejected;
