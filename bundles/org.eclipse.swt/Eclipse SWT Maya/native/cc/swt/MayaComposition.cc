@@ -411,6 +411,13 @@ inline void invalidateFrameCache(Composition *c) noexcept {
 template<class View>
 jint applyNativeFrame(Composition *c, const View &view) noexcept {
     c->telemetry.attemptFrame();
+    // Symmetric reentry fence: the grouped transaction already rejects
+    // entry from a legacy frame. Never allow legacy to mutate the root or
+    // retire its groups while a grouped native Commit is in flight.
+    if (c->activeGroupFrame != 0) {
+        c->telemetry.rejectFrame();
+        return E_UNEXPECTED;
+    }
     const std::size_t count = view.size();
     if (count > static_cast<std::size_t>(std::numeric_limits<jint>::max() / 4)) {
         c->telemetry.rejectFrame();
