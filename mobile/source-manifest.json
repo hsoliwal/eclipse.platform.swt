@@ -834,7 +834,7 @@
     "android": [
       {
         "path": "bundles/org.eclipse.swt/Eclipse SWT/android/org/eclipse/swt/internal/android/AndroidPixels.java",
-        "sha256": "40e6c76c76fc50e25d0ac99c3e6fc8d274187f41fe226f10124614de76dc5eb4"
+        "sha256": "c8ef724094188d830c025170ef78e9cb89dda6eeadc92e8c30e735c6346a0484"
       },
       {
         "path": "bundles/org.eclipse.swt/Eclipse SWT/android/org/eclipse/swt/internal/android/AndroidPlatform.java",
