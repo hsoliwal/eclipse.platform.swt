@@ -15,7 +15,6 @@
 package org.eclipse.swt.internal.android;
 
 import android.graphics.Bitmap;
-import dalvik.annotation.optimization.FastNative;
 
 /**
  * Moves a rectangle of pixels inside one bitmap; source and destination may overlap.
@@ -55,12 +54,12 @@ final class AndroidPixels {
 	}
 
 	/**
-	 * One native call; false when the bitmap is not 32 bits per pixel or cannot be locked. <code>@FastNative</code>
-	 * (Android 8.0 and later): ART enters the call without the full thread-state transition of plain JNI; the C
-	 * signature is unchanged. The call locks the bitmap, moves rows with memmove and returns: it never blocks.
-	 * <code>@CriticalNative</code> does not apply, the bitmap is an object.
+	 * Normal JNI transition. The native owner locks Android bitmap pixels and
+	 * may move an arbitrarily large rectangle; @FastNative would prevent ART
+	 * from suspending the thread for GC during that potentially long operation.
+	 * Returns false if bitmap pixels cannot be locked or are not RGBA_8888.
+	 * The JNI signature and bounded Java fallback are unchanged.
 	 */
-	@FastNative
 	private static native boolean moveNative(Bitmap bitmap, int x, int y, int width, int height, int dx, int dy);
 
 	/*

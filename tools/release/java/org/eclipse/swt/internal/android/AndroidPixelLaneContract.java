@@ -3,6 +3,8 @@ package org.eclipse.swt.internal.android;
 
 import android.graphics.Bitmap;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.Random;
 
@@ -39,7 +41,17 @@ public final class AndroidPixelLaneContract {
         if (lane.length > 65536) throw new AssertionError("pixel lane exceeds 65536: " + lane.length);
         checked++;
     }
+    private static void assertNativeSignature() throws Exception {
+        Method m = AndroidPixels.class.getDeclaredMethod("moveNative", Bitmap.class,
+                int.class, int.class, int.class, int.class, int.class, int.class);
+        int flags = m.getModifiers();
+        if (!Modifier.isPrivate(flags) || !Modifier.isStatic(flags)
+                || !Modifier.isNative(flags) || m.getReturnType() != boolean.class) {
+            throw new AssertionError("original JNI descriptor changed");
+        }
+    }
     public static void main(String[] args) throws Exception {
+        assertNativeSignature();
         // Distinct horizontal and vertical copy directions; include same-row overlap and diagonal moves.
         test(100008, 7, 3, 1, 90000, 4, 7, 1);
         test(100008, 7, 10, 2, 90000, 4, -8, -1);
