@@ -225,6 +225,8 @@ public class Link extends Control {
         // Otherwise the same text/font/DPI avoids a new native image and GC.
         if (changed || !textExtentValid || measuredFont != currentFont
                 || currentFont.isDisposed() || measuredDpiX != dpi.x || measuredDpiY != dpi.y) {
+            // A native measurement failure must not expose an earlier extent.
+            invalidateTextExtent();
             int width = 0, height = 0, lineWidth = 0;
             Image sample = new Image(display, 1, 1);
             try {
