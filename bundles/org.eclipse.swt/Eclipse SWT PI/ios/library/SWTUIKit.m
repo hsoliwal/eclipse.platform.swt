@@ -994,6 +994,19 @@ JNIEXPORT void JNICALL JNI(textContent)(JNI_ARGS, jlong peer, jstring value,
 	}
 }
 
+/* VoiceOver traits follow the existing SWT ACC role/state owner.
+ * Sharing this pure computation with native tests preserves old widget mappings. */
+static UIAccessibilityTraits swtAccessibilityTraits(jint role, jint state, BOOL enabled) {
+	UIAccessibilityTraits traits = UIAccessibilityTraitNone;
+	if (role == SWT(ROLE_PUSHBUTTON) || role == SWT(ROLE_CHECKBUTTON) || role == SWT(ROLE_RADIOBUTTON) || role == SWT(ROLE_COMBOBOX)) traits |= UIAccessibilityTraitButton;
+	if (role == SWT(ROLE_LABEL)) traits |= UIAccessibilityTraitStaticText;
+	if (role == SWT(ROLE_LINK)) traits |= UIAccessibilityTraitLink;
+	if (role == SWT(ROLE_SLIDER)) traits |= UIAccessibilityTraitAdjustable;
+	if ((state & (SWT(STATE_SELECTED) | SWT(STATE_CHECKED))) != 0) traits |= UIAccessibilityTraitSelected;
+	if ((state & SWT(STATE_DISABLED)) != 0 || !enabled) traits |= UIAccessibilityTraitNotEnabled;
+	return traits;
+}
+
 JNIEXPORT void JNICALL JNI(setAccessibility)(JNI_ARGS, jlong peer, jstring label, jint role, jint state) {
 	@autoreleasepool {
 		if (!swtOnDisplayThread(env)) return;
@@ -1004,12 +1017,7 @@ JNIEXPORT void JNICALL JNI(setAccessibility)(JNI_ARGS, jlong peer, jstring label
 		swtUI(env, ^{
 			SWTUIKitView *view = swtView(peer);
 			/* Roles/states are the unchanged ACC constants, not a new widget model. */
-			UIAccessibilityTraits traits = UIAccessibilityTraitNone;
-			if (role == SWT(ROLE_PUSHBUTTON) || role == SWT(ROLE_CHECKBUTTON) || role == SWT(ROLE_RADIOBUTTON) || role == SWT(ROLE_COMBOBOX)) traits |= UIAccessibilityTraitButton;
-			if (role == SWT(ROLE_LABEL)) traits |= UIAccessibilityTraitStaticText;
-			if (role == SWT(ROLE_SLIDER)) traits |= UIAccessibilityTraitAdjustable;
-			if ((state & (SWT(STATE_SELECTED) | SWT(STATE_CHECKED))) != 0) traits |= UIAccessibilityTraitSelected;
-			if ((state & SWT(STATE_DISABLED)) != 0 || !view.enabled) traits |= UIAccessibilityTraitNotEnabled;
+			UIAccessibilityTraits traits = swtAccessibilityTraits(role, state, view.enabled);
 			view.isAccessibilityElement = role != 0 || value.length != 0;
 			view.accessibilityRole = role;
 			view.accessibilityLabel = role == SWT(ROLE_SLIDER) ? @"Scale" : value;

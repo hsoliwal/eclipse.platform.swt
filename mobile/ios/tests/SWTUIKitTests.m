@@ -228,8 +228,28 @@ static void testRegistryFreeHeap(void) {
 	free(registry.values); free(registry.generation); free(registry.freeHeap);
 }
 
+static void testLinkVoiceOverTraits(void) {
+	UIAccessibilityTraits link = swtAccessibilityTraits(SWT(ROLE_LINK), 0, YES);
+	check((link & UIAccessibilityTraitLink) != 0, "SWT Link has the native VoiceOver link trait");
+	check((link & UIAccessibilityTraitButton) == 0, "SWT Link cannot silently become a button");
+	check((link & UIAccessibilityTraitNotEnabled) == 0, "enabled Link is announced as enabled");
+	UIAccessibilityTraits disabled = swtAccessibilityTraits(SWT(ROLE_LINK), SWT(STATE_DISABLED), YES);
+	check((disabled & UIAccessibilityTraitLink) != 0 && (disabled & UIAccessibilityTraitNotEnabled) != 0,
+		"disabled Link retains its link identity and disabled state");
+	UIAccessibilityTraits disabledPeer = swtAccessibilityTraits(SWT(ROLE_LINK), 0, NO);
+	check((disabledPeer & UIAccessibilityTraitNotEnabled) != 0,
+		"native disabled View must not advertise an enabled Link");
+	check((swtAccessibilityTraits(SWT(ROLE_PUSHBUTTON), 0, YES) & UIAccessibilityTraitButton) != 0,
+		"existing SWT push button VoiceOver mapping is unchanged");
+	check((swtAccessibilityTraits(SWT(ROLE_LABEL), 0, YES) & UIAccessibilityTraitStaticText) != 0,
+		"existing SWT label VoiceOver mapping is unchanged");
+	check((swtAccessibilityTraits(SWT(ROLE_SLIDER), 0, YES) & UIAccessibilityTraitAdjustable) != 0,
+		"existing SWT slider VoiceOver mapping is unchanged");
+}
+
 int main(void) {
 	@autoreleasepool {
+		testLinkVoiceOverTraits();
 		testRegistryFreeHeap();
 		testModifierKeys();
 		testNativeClientGeometry();
