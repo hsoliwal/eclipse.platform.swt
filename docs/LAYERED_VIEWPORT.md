@@ -455,3 +455,51 @@ rollback, concurrent Display ownership, disposal/Control mixing tests and
 measured p50/p95/p99 frame latency. Source change alone is not native DWM
 qualification. Native arbitrary nested Java LayerGroup, SVG/HTML layout, and
 non-Windows native group backends remain separate features.
+
+
+## Native LayerGroup image-surface lease stability (2026-11-29 candidate)
+
+Native Maya's image-layer handle represents a **fixed-width, fixed-height**
+DirectComposition surface. Its ownership is separate from the borrowed SWT
+`Image`, which the application can replace with a differently sized object.
+The optional native-group bridge now records the width/height for every
+composition-owned child handle. A new image with different source dimensions
+stages the old typed handle, creates and uploads a correctly sized new
+native surface, and retires the old handle **only after the grouped frame
+Commit succeeds**. This avoids a visible empty child caused by a premature
+RemoveVisual/Commit. Replacing an image at the *same* dimensions reuses
+the native handle. Logical child identity, local bounds, Z order, picking and SWT
+Image ownership never change as a side effect of allocation.
+
+The entire native group admission is guarded against **nested SWT/backend
+callbacks**, from capability probing through image allocation, pixel upload
+and grouped frame submission. Group-local child mutations advance a primitive
+revision. After external callbacks the bridge checks the live composition,
+backend, requested group, revision, borrowed Image and native handle. A
+retired owner, stale child, superseded image, or deferred native resync cannot
+publish the old frame. Native exceptions retire staged current-composition
+handles on the normal original-owner fallback lane and propagate to callers;
+no general exception swallowing or alternate renderer is added.
+
+The original SWT JUnit `RecordingNativeLayers` mock now validates actual
+source pixel counts and group-frame borrowed handles. Regressions cover 8x8
+to 16x12 replacement in one `beginUpdate/endUpdate` batch, exactly one
+old native surface release after grouped Commit, no repeated upload on root
+movement, unchanged
+group-child hit identity, and callback mutation/exception cleanup during
+native upload, plus a failed replacement Commit that disposes both old and
+newly allocated surfaces. These are **Java/UI-layer native submission tests**, not
+DirectComposition pixel proof.
+
+A successful native group Commit can still be logically stale when a
+synchronous backend callback mutates the SWT group while it returns.
+The bridge records that committed native tree as active for cleanup,
+refuses to promote the stale Java scene, and sends a zero-layer native
+frame before restoring the painted pixels. A recording-backend test
+checks this exact callback, native reset, released image handles, logical
+child hit identity and caller-owned image lifetime.
+
+Required gates remain full SWT/JDT/JUnit compilation, Maven/OpenRewrite
+fixed-point replay and source drift refusal, real Windows MSVC/DWM tests,
+`-Xcheck:jni`, device-loss/multi-Display handle cleanup and native resource
+budgets. No benchmarked FPS or GPU latency result is implied.
