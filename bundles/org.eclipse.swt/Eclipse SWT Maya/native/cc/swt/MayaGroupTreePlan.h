@@ -41,6 +41,13 @@ public:
     static constexpr std::size_t MAX_NODES = 65536;
     static constexpr std::int32_t MAX_DEPTH = 32;
     enum class Decision : std::uint8_t { Rejected, Unchanged, Properties, Rebuild };
+    // A no-change fast path is safe only for an already committed native
+    // group tree with no pending source upload. The caller must still run
+    // device-health, group-ID and image-owner validation before this gate.
+    static constexpr bool canFastNoop(Decision decision, bool groupMode,
+            bool pendingSurfaceCommit) noexcept {
+        return decision == Decision::Unchanged && groupMode && !pendingSurfaceCommit;
+    }
     // Native COM setter mask: update only the changed primitive signals.
     enum : std::uint8_t { PROP_X = 1, PROP_Y = 2, PROP_OPACITY = 4, PROP_CLIP = 8,
         PROP_ALL = PROP_X | PROP_Y | PROP_OPACITY | PROP_CLIP };
