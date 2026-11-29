@@ -40,6 +40,9 @@ public:
     static constexpr std::size_t MAX_NODES = 65536;
     static constexpr std::int32_t MAX_DEPTH = 32;
     enum class Decision : std::uint8_t { Rejected, Unchanged, Properties, Rebuild };
+    // Native COM setter mask: update only the changed primitive signals.
+    enum : std::uint8_t { PROP_X = 1, PROP_Y = 2, PROP_OPACITY = 4, PROP_CLIP = 8,
+        PROP_ALL = PROP_X | PROP_Y | PROP_OPACITY | PROP_CLIP };
 
 private:
     std::vector<GroupTreeNode> committed_;
@@ -145,6 +148,23 @@ public:
     void invalidate() noexcept { committedValid_ = false; stagedValid_ = false; }
     bool committedValid() const noexcept { return committedValid_; }
     bool stagedValid() const noexcept { return stagedValid_; }
+    // Use only for a validated Properties frame. Structural rebuilding uses
+    // PROP_ALL. Invalid/stale indices and a rejected frame schedule no work.
+    std::uint8_t propertyDelta(std::size_t at) const noexcept {
+        if (!stagedValid_ || !committedValid_ || at >= requested_.size()
+                || at >= committed_.size()) return 0;
+        const auto &next = requested_[at], &old = committed_[at];
+        if (!sameStructure(next, old)) return 0;
+        std::uint8_t bits = 0;
+        if (next.x != old.x) bits |= PROP_X;
+        if (next.y != old.y) bits |= PROP_Y;
+        if (next.opacity != old.opacity) bits |= PROP_OPACITY;
+        if (next.clipped != old.clipped || (next.clipped && (
+                next.clipLeft != old.clipLeft || next.clipTop != old.clipTop
+                || next.clipRight != old.clipRight || next.clipBottom != old.clipBottom)))
+            bits |= PROP_CLIP;
+        return bits;
+    }
     const std::vector<GroupTreeNode> &committed() const noexcept { return committed_; }
     const std::vector<GroupTreeNode> &requested() const noexcept { return requested_; }
 };

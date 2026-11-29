@@ -338,3 +338,26 @@ Windows MSVC compilation, physical DirectComposition pixels in one process,
 and p50/p95 frame timing. No GTK, macOS, iOS, Android or full HTML support is
 inferred from the Windows implementation. Any OS conditional compilation or
 Windows pixel test that has not run must be reported as not verified.
+
+
+## Group-frame primitive COM setter pruning (source-sealed candidate, 2026-11-29)
+
+A native ribbon or sliding inspector can change one axis of one group while all
+other image children remain unchanged. Previously every `Properties` frame
+issued offset-X, offset-Y, opacity and clip COM setters for **every** native
+group/image member. The composition-owned `GroupTreePlan::propertyDelta(i)`
+now returns a primitive bitmask (X=1, Y=2, opacity=4, clip=8) after validated
+preflight; invalid, stale and unchanged nodes report zero. The original
+`MayaGroupTreeRuntime.h` calls only the indicated setters for changed nodes.
+Full structural rebuilding retains all property setters and resets the affine
+matrix for admitted native images; property-only motion does **not** reset
+the matrix or reattach any children.
+
+The original portable C++17 deterministic 120,000-frame differential oracle
+checks per-node delta bits against an independent four-signal reference and
+covers opacity, XY motion, clip, reparenting, invalid admission and recovery.
+The same original Maya CI workflow already includes this test. This reduces
+**planned COM setter calls**, not a measured p95 GPU/frame gain; exact MSVC
+compilation, real Windows DWM native pixels, Maven/OpenRewrite fixed-point
+and native-lifetime validation remain required. No JNI, SWT or cross-platform
+API changes are made in this leaf.

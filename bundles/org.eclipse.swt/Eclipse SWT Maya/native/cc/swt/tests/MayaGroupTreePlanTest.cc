@@ -37,20 +37,27 @@ void contracts() {
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
     assert(plan.stagedValid() && plan.accept());
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+    for (std::size_t i = 0; i < nodes.size(); ++i) assert(plan.propertyDelta(i) == 0);
     assert(plan.accept());
+    assert(plan.propertyDelta(1) == 0 && !plan.stagedValid());
     nodes[1].opacity = 0.5f;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.propertyDelta(1) == GroupTreePlan::PROP_OPACITY);
+    assert(plan.propertyDelta(0) == 0 && plan.propertyDelta(2) == 0);
     assert(plan.accept());
     nodes[1].x = 25.0f;
     nodes[1].y = -10.0f; // motion is a property delta, never a topology rebuild
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.propertyDelta(1) == (GroupTreePlan::PROP_X | GroupTreePlan::PROP_Y));
     assert(plan.accept());
     nodes[1].clipped = 1;
     nodes[1].clipRight = 50.0f; nodes[1].clipBottom = 40.0f;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.propertyDelta(1) == GroupTreePlan::PROP_CLIP);
     assert(plan.accept());
     nodes[2].parent = 0;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+    assert(plan.propertyDelta(2) == 0); // topology uses the full replay lane
     assert(plan.accept());
     std::swap(nodes[2], nodes[3]);
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
@@ -77,6 +84,7 @@ void contracts() {
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = -1.0f; requireRejected(plan, broken);
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = std::numeric_limits<float>::infinity(); requireRejected(plan, broken);
     broken = nodes; broken[2].id = 900000; requireRejected(plan, broken);
+    assert(plan.propertyDelta(1) == 0); // a rejected frame is not visible
     assert(plan.committedValid() && plan.committed().size() == nodes.size());
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
     plan.invalidate();
@@ -143,6 +151,21 @@ void differential() {
         }
         const Decision actual = planner.stage(desired.data(), desired.size(), admits);
         assert(actual == expected);
+        if (actual == Decision::Unchanged || actual == Decision::Properties) {
+            // Independently compare all axes, even if a preceding node moved.
+            for (std::size_t i = 0; i < desired.size(); ++i) {
+                const auto &x = desired[i], &y = accepted[i];
+                std::uint8_t expectedBits = 0;
+                if (x.x != y.x) expectedBits |= GroupTreePlan::PROP_X;
+                if (x.y != y.y) expectedBits |= GroupTreePlan::PROP_Y;
+                if (x.opacity != y.opacity) expectedBits |= GroupTreePlan::PROP_OPACITY;
+                if (x.clipped != y.clipped || (x.clipped && (
+                        x.clipLeft != y.clipLeft || x.clipTop != y.clipTop
+                        || x.clipRight != y.clipRight || x.clipBottom != y.clipBottom)))
+                    expectedBits |= GroupTreePlan::PROP_CLIP;
+                assert(planner.propertyDelta(i) == expectedBits);
+            }
+        }
         switch (actual) {
             case Decision::Unchanged: ++noops; break;
             case Decision::Properties: ++properties; break;
