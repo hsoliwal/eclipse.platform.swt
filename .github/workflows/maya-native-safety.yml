@@ -48,6 +48,7 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/java/org/eclipse/swt/widgets/Control.java'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/common/org/eclipse/swt/internal/maya/MayaFramePacket.java'
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/NativeLayers.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/NativeLayersGroupContractProof.java'
       - '.github/workflows/maya-native-safety.yml'
   push:
     branches: [ master ]
@@ -96,6 +97,7 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/java/org/eclipse/swt/widgets/Control.java'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/common/org/eclipse/swt/internal/maya/MayaFramePacket.java'
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/NativeLayers.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/NativeLayersGroupContractProof.java'
       - '.github/workflows/maya-native-safety.yml'
 
 jobs:
@@ -117,6 +119,18 @@ jobs:
             'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/NativeResidencyWindow.java' \
             'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/NativeResidencyWindowProof.java'
           java -cp "$out" org.eclipse.swt.custom.NativeResidencyWindowProof
+
+      - name: Java 21 original NativeLayers backend default-method compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/maya-group-api"
+          mkdir -p "$out"
+          javac --release 21 -Xlint:all -Werror -d "$out" \
+            'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/NativeLayers.java' \
+            'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/java/org/eclipse/swt/widgets/Control.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/NativeLayersGroupContractProof.java'
+          java -cp "$out" org.eclipse.swt.internal.NativeLayersGroupContractProof
 
       - name: C++17 native checks with sanitizers
         shell: bash
