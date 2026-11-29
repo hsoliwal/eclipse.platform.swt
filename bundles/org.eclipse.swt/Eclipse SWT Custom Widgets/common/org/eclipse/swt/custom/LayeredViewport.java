@@ -243,6 +243,13 @@ public final class LayeredViewport extends Canvas {
         private final LayerPainter nativeGroupPainter = this::paint;
         private boolean nativeRequested, nativeActive;
         private long nativeComposition;
+        // Bounded callback epoch: a child/editor mutation while the backend
+        // uploads cannot publish an obsolete native frame.
+        private long nativeRevision;
+        // Images replaced while a group is visible are retired only AFTER
+        // the new group tree commits. Never expose a missing native child.
+        private long[] nativeRetiredHandles = new long[0];
+        private int nativeRetiredCount;
         private long[] nativeIds = new long[0];
         private int[] nativeParents = new int[0], nativeFlags = new int[0];
         private float[] nativeProps = new float[0];
@@ -271,6 +278,7 @@ public final class LayeredViewport extends Canvas {
         }
 
         private void groupChanged() {
+            nativeRevision++;
             invalidate(root);
             if (nativeRequested) syncNative();
         }
@@ -289,6 +297,8 @@ public final class LayeredViewport extends Canvas {
             private long nativeHandle;
             private Image nativeUploaded;
             private boolean nativeDirty = true;
+            // The native COM surface is fixed-size, unlike a replaceable SWT Image.
+            private int nativePixelWidth, nativePixelHeight;
 
             private Child(long id, String name, long x, long y, long width,
                     long height, Image image, GroupPainter painter) {
@@ -680,6 +690,7 @@ public final class LayeredViewport extends Canvas {
                 child.nativeHandle = 0; // native composition owns the teardown
                 child.nativeUploaded = null;
                 child.nativeDirty = true;
+                child.nativePixelWidth = child.nativePixelHeight = 0;
                 children[i] = null;
             }
             size = 0;
@@ -696,6 +707,8 @@ public final class LayeredViewport extends Canvas {
             nativeIds = new long[0];
             nativeParents = nativeFlags = new int[0];
             nativeProps = new float[0];
+            nativeRetiredHandles = new long[0];
+            nativeRetiredCount = 0;
         }
 
         private Rectangle clipChild(Child child, GroupProjection projection, Rectangle damage) {
@@ -3432,12 +3445,28 @@ public final class LayeredViewport extends Canvas {
         });
     }
 
+    /** Stage old source handles until the replacement native tree has committed. */
+    private void stageRetiredGroupNativeChild(LayerGroup group, LayerGroup.Child child) {
+        long handle = child.nativeHandle;
+        if (handle == 0) return;
+        if (group.nativeRetiredCount == group.nativeRetiredHandles.length) {
+            int grow = Math.max(4, group.nativeRetiredHandles.length * 2);
+            group.nativeRetiredHandles = Arrays.copyOf(group.nativeRetiredHandles, grow);
+        }
+        group.nativeRetiredHandles[group.nativeRetiredCount++] = handle;
+        child.nativeHandle = 0;
+        child.nativeUploaded = null;
+        child.nativeDirty = true;
+        child.nativePixelWidth = child.nativePixelHeight = 0;
+    }
+
     /** Removing a logical child retires only its composition-owned Maya image. */
     private void releaseGroupNativeChild(LayerGroup group, LayerGroup.Child child) {
         long handle = child.nativeHandle;
         child.nativeHandle = 0;
         child.nativeUploaded = null;
         child.nativeDirty = true;
+        child.nativePixelWidth = child.nativePixelHeight = 0;
         if (handle != 0 && group.nativeComposition == composition
                 && composition != 0 && nativeBackend != null)
             nativeBackend.removeLayer(composition, handle);
@@ -3455,7 +3484,8 @@ public final class LayeredViewport extends Canvas {
         if (nativeGroupActive == group) nativeGroupActive = null;
         long owner = composition;
         NativeLayers backend = nativeBackend;
-        if (owner != 0 && backend != null && group.nativeComposition == owner && wasActive) {
+        if (owner != 0 && backend != null && group.nativeComposition == owner
+                && (wasActive || group.nativeRetiredCount != 0)) {
             int status = backend.apply(owner, new long[0], new float[0], 0);
             if (status != 0 && composition == owner) {
                 composition = 0;
@@ -3471,10 +3501,19 @@ public final class LayeredViewport extends Canvas {
             child.nativeHandle = 0;
             child.nativeUploaded = null;
             child.nativeDirty = true;
+            child.nativePixelWidth = child.nativePixelHeight = 0;
             if (handle != 0 && owner != 0 && backend != null
                     && group.nativeComposition == owner)
                 backend.removeLayer(owner, handle);
         }
+        for (int i = 0; i < group.nativeRetiredCount; i++) {
+            long handle = group.nativeRetiredHandles[i];
+            group.nativeRetiredHandles[i] = 0;
+            if (handle != 0 && owner != 0 && backend != null
+                    && group.nativeComposition == owner)
+                backend.removeLayer(owner, handle);
+        }
+        group.nativeRetiredCount = 0;
         group.nativeComposition = 0;
         if (wasActive && !isDisposed() && !group.root.removed) damageBounds(group.root);
     }
@@ -3485,13 +3524,23 @@ public final class LayeredViewport extends Canvas {
      * group-frame property delta. Children are still borrowed SWT Images.
      */
     private boolean submitNativeGroup(LayerGroup group) {
-        if (!nativeGroupShapeEligible(group) || nativeBackend == null
-                || (nativeCapabilities & NativeLayers.GROUP_TREE) == 0
-                || nativePixelScale() != 1.0) return false;
-        long owner = composition;
-        NativeLayers backend = nativeBackend;
-        if (owner == 0) return false;
+        if (nativeFrameDepth != 0 || !nativeGroupShapeEligible(group)
+                || nativeBackend == null || nativePixelScale() != 1.0) return false;
+        // The composition may have existed before the group requested native
+        // rendering. Probe that exact live owner once under the same reentry
+        // fence as uploads and Commit; never assume stale/zero capability bits.
+        nativeFrameDepth++;
+        try {
+            if (!nativeAvailable() || (nativeCapabilities & NativeLayers.GROUP_TREE) == 0)
+                return false;
+            long owner = composition;
+            NativeLayers backend = nativeBackend;
+            if (owner == 0) return false;
+            final long admittedRevision = group.nativeRevision;
         if (group.nativeComposition != owner) {
+            // A previous composition owns its retired handles; never reimport
+            // them after device loss or a fresh native owner.
+            group.nativeRetiredCount = 0;
             // A prior OS composition may have been disposed after device loss.
             // Its opaque native handles can never be imported into the new one.
             group.nativeComposition = owner;
@@ -3502,30 +3551,59 @@ public final class LayeredViewport extends Canvas {
                 child.nativeHandle = 0;
                 child.nativeUploaded = null;
                 child.nativeDirty = true;
+                child.nativePixelWidth = child.nativePixelHeight = 0;
             }
         }
         LayerGroup.Child[] snapshot = group.orderSnapshot();
         for (LayerGroup.Child child : snapshot) {
-            // Revalidate the borrowed Image after calls into its SWT resource.
+            // Borrow an immutable image/pixel snapshot once. No backend call
+            // may swap an SWT Image/child/owner and publish its old pixels.
             if (isDisposed() || composition != owner || nativeBackend != backend
+                    || nativeSyncPending || nativeGroupCandidate != group
+                    || !group.nativeRequested || group.nativeRevision != admittedRevision
                     || child.removed || child.image == null || child.image.isDisposed())
                 return false;
+            Image source = child.image;
+            ImageData data = source.getImageData();
+            if (isDisposed() || composition != owner || nativeBackend != backend
+                    || nativeSyncPending || child.image != source || child.removed
+                    || group.nativeRevision != admittedRevision) return false;
+            // DirectComposition native image surfaces cannot change dimensions.
+            // A replaced source with a different size needs a new typed handle;
+            // never upload old-sized pixels or silently truncate the raster.
+            if (child.nativeHandle != 0 && (child.nativePixelWidth != data.width
+                    || child.nativePixelHeight != data.height))
+                stageRetiredGroupNativeChild(group, child);
             if (child.nativeHandle == 0) {
-                ImageData data = child.image.getImageData();
                 long handle = backend.addLayer(owner, data.width, data.height);
                 if (handle == 0) return false;
-                // Transfer the handle immediately so failure cleanup retires it.
-                child.nativeHandle = handle;
+                if (isDisposed() || composition != owner || nativeBackend != backend
+                        || nativeSyncPending || child.removed || child.image != source
+                        || nativeGroupCandidate != group || !group.nativeRequested
+                        || group.nativeRevision != admittedRevision) {
+                    // The old composition's disposal owns handles after a reset.
+                    if (!isDisposed() && composition == owner && nativeBackend == backend)
+                        backend.removeLayer(owner, handle);
+                    return false;
+                }
+                child.nativeHandle = handle; // publish only to the current owner
+                child.nativePixelWidth = data.width;
+                child.nativePixelHeight = data.height;
                 child.nativeDirty = true;
             }
-            if (child.nativeDirty || child.nativeUploaded != child.image) {
-                ImageData data = child.image.getImageData();
+            if (child.nativeDirty || child.nativeUploaded != source) {
                 if (backend.upload(child.nativeHandle, premultiplied(data)) != 0) return false;
-                child.nativeUploaded = child.image;
+                if (isDisposed() || composition != owner || nativeBackend != backend
+                        || nativeSyncPending || child.removed || child.image != source
+                        || child.nativeHandle == 0 || group.nativeRevision != admittedRevision)
+                    return false; // caller retires any staged native handle
+                child.nativeUploaded = source;
                 child.nativeDirty = false;
             }
         }
         if (isDisposed() || composition != owner || nativeBackend != backend
+                || nativeSyncPending || !group.nativeRequested
+                || nativeGroupCandidate != group || group.nativeRevision != admittedRevision
                 || !nativeGroupShapeEligible(group)) return false;
         int n = Math.addExact(snapshot.length, 1);
         if (group.nativeIds.length < n) {
@@ -3557,21 +3635,37 @@ public final class LayeredViewport extends Canvas {
             group.nativeProps[at + 1] = (float) child.y;
             group.nativeProps[at + 2] = 1.0f;
         }
-        nativeFrameDepth++;
-        int result;
-        try {
-            result = backend.applyGroupTree(owner, group.nativeIds, group.nativeParents,
-                    group.nativeFlags, group.nativeProps, n);
-        } finally {
-            nativeFrameDepth--;
-        }
-        if (result != 0 || isDisposed() || composition != owner || nativeBackend != backend)
-            return false;
         boolean first = !group.nativeActive;
-        group.nativeActive = true;
-        nativeGroupActive = group;
+        int result = backend.applyGroupTree(owner, group.nativeIds, group.nativeParents,
+                group.nativeFlags, group.nativeProps, n);
+        if (result == 0 && !isDisposed() && composition == owner && nativeBackend == backend) {
+            // The native frame may have committed even when an SWT callback
+            // changed the logical scene while it ran. Record the cleanup
+            // obligation before rejecting that now-stale Java frame: the
+            // caller's stopNativeGroup must send one zero-layer native frame
+            // instead of leaving an invisible-to-Java COM group on screen.
+            group.nativeActive = true;
+            nativeGroupActive = group;
+        }
+        if (result != 0 || isDisposed() || composition != owner || nativeBackend != backend
+                || nativeSyncPending || !group.nativeRequested
+                || nativeGroupCandidate != group || group.nativeRevision != admittedRevision)
+            return false;
+        // The new grouped transaction has committed and detached every
+        // former child visual. Retire its old fixed-size image handles now:
+        // Maya _nRemoveLayer will see no current group-tree reference, so no
+        // extra RemoveVisual/Commit interrupts a visible grouped frame.
+        for (int i = 0; i < group.nativeRetiredCount; i++) {
+            long retired = group.nativeRetiredHandles[i];
+            if (retired != 0) backend.removeLayer(owner, retired);
+            group.nativeRetiredHandles[i] = 0;
+        }
+        group.nativeRetiredCount = 0;
         if (first) damageBounds(root); // erase old painter pixels from the store
         return true;
+        } finally {
+            nativeFrameDepth--; // every add, upload and COM apply is reentry-guarded
+        }
     }
 
     /* One retained native frame. Preserve legacy arrays and identity-reset
@@ -3592,7 +3686,17 @@ public final class LayeredViewport extends Canvas {
                 return nativeGroupActive != null;
             }
             LayerGroup candidate = nativeGroupCandidate;
-            if (candidate != null && submitNativeGroup(candidate)) return true;
+            if (candidate != null) {
+                boolean submitted;
+                try {
+                    submitted = submitNativeGroup(candidate);
+                } catch (RuntimeException | Error backendFailure) {
+                    if (candidate.nativeComposition == composition && composition != 0)
+                        stopNativeGroup(candidate);
+                    throw backendFailure;
+                }
+                if (submitted) return true;
+            }
             if (nativeGroupActive != null) stopNativeGroup(nativeGroupActive);
             if (candidate != null && candidate.nativeComposition == composition)
                 stopNativeGroup(candidate); // roll back partial native admission
