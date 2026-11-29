@@ -28,6 +28,7 @@
 #include "MayaFrameDirect.h"
 #include "MayaFrameView.h"
 #include "MayaGroupTreePlan.h"
+#include "MayaGroupFrameScratch.h"
 #include <cstring>
 #include <limits>
 #include <new>
@@ -88,6 +89,8 @@ struct Composition {
     std::vector<Layer *> layers;
     swt_maya::CompositionFrameDelta<Layer> frameDelta;
     swt_maya::GroupTreePlan groupTree;
+    // Per-Composition primitive group-frame staging, reused after the first size peak.
+    swt_maya::GroupFrameScratch<jlong, jint, jfloat> groupScratch;
     std::vector<GroupVisual> groupVisuals;
     IDCompositionVisual *groupRoot = nullptr; // one surface-less group scene root
     bool groupMode = false;
@@ -693,53 +696,32 @@ extern "C" JNIEXPORT jint JNICALL Java_org_eclipse_swt_internal_maya_MayaComposi
    jintArray parents, jintArray flags, jfloatArray properties, jint count) {
     Composition *c = getComposition(composition);
     if (!c || !identities || !parents || !flags || !properties) return E_POINTER;
+    // Refuse nested Java/COM frame re-entry BEFORE writing any reused scratch.
+    if (c->activeGroupFrame != 0 || c->activeApplyDepth != 0) return E_UNEXPECTED;
     if (count < 0 || static_cast<std::size_t>(count) > swt_maya::GroupTreePlan::MAX_NODES
             || env->GetArrayLength(identities) < count
             || env->GetArrayLength(parents) < count
             || env->GetArrayLength(flags) < count
             || env->GetArrayLength(properties) < count * 7) return E_INVALIDARG;
-    try {
-        // JNI regions are copied before COM work; no critical pin spans Commit.
-        const std::size_t size = static_cast<std::size_t>(count);
-        std::vector<jlong> ids(size);
-        std::vector<jint> pi(size), fi(size);
-        std::vector<jfloat> fp(size * 7);
-        if (count) {
-            env->GetLongArrayRegion(identities, 0, count, ids.data());
-            if (env->ExceptionCheck()) return E_FAIL;
-            env->GetIntArrayRegion(parents, 0, count, pi.data());
-            if (env->ExceptionCheck()) return E_FAIL;
-            env->GetIntArrayRegion(flags, 0, count, fi.data());
-            if (env->ExceptionCheck()) return E_FAIL;
-            env->GetFloatArrayRegion(properties, 0, count * 7, fp.data());
-            if (env->ExceptionCheck()) return E_FAIL;
-        }
-        std::vector<swt_maya::GroupTreeNode> nodes(size);
-        for (std::size_t i = 0; i < size; ++i) {
-            const jint flagsValue = fi[i];
-            // Only kind (two bits), visible and clip may be specified.
-            if ((flagsValue & ~0x303) != 0) return E_INVALIDARG;
-            auto &node = nodes[i];
-            node.id = static_cast<std::uint64_t>(ids[i]);
-            node.parent = pi[i];
-            node.kind = static_cast<std::uint8_t>(flagsValue & 3);
-            node.visible = static_cast<std::uint8_t>((flagsValue & 0x100) != 0);
-            node.clipped = static_cast<std::uint8_t>((flagsValue & 0x200) != 0);
-            const std::size_t at = i * 7;
-            node.x = fp[at];
-            node.y = fp[at + 1];
-            node.opacity = fp[at + 2];
-            node.clipLeft = fp[at + 3];
-            node.clipTop = fp[at + 4];
-            node.clipRight = fp[at + 5];
-            node.clipBottom = fp[at + 6];
-        }
-        return applyGroupNativeFrame(c, nodes);
-    } catch (const std::bad_alloc &) {
-        return E_OUTOFMEMORY;
-    } catch (...) {
-        return E_FAIL;
+
+    // The same primitive copies and validations as the old per-call vectors,
+    // now retained by the UI-thread-owned native Composition. No JNI critical
+    // pin spans the subsequent DirectComposition Commit.
+    auto &scratch = c->groupScratch;
+    const std::size_t size = static_cast<std::size_t>(count);
+    if (!scratch.prepare(size)) return E_OUTOFMEMORY;
+    if (count != 0) {
+        env->GetLongArrayRegion(identities, 0, count, scratch.ids.data());
+        if (env->ExceptionCheck()) return E_FAIL;
+        env->GetIntArrayRegion(parents, 0, count, scratch.parents.data());
+        if (env->ExceptionCheck()) return E_FAIL;
+        env->GetIntArrayRegion(flags, 0, count, scratch.flags.data());
+        if (env->ExceptionCheck()) return E_FAIL;
+        env->GetFloatArrayRegion(properties, 0, count * 7, scratch.properties.data());
+        if (env->ExceptionCheck()) return E_FAIL;
     }
+    if (!scratch.decode()) return E_INVALIDARG;
+    return applyGroupNativeFrame(c, scratch.nodes);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_eclipse_swt_internal_maya_MayaComposition__1nRemoveLayer
