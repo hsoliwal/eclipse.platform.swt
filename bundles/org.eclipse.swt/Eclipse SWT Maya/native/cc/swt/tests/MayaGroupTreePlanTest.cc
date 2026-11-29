@@ -38,20 +38,27 @@ void contracts() {
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
     assert(plan.stagedValid() && plan.accept());
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+    for (std::size_t i = 0; i < nodes.size(); ++i) assert(plan.propertyDelta(i) == 0);
     assert(plan.accept());
+    assert(plan.propertyDelta(1) == 0 && !plan.stagedValid());
     nodes[1].opacity = 0.5f;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.propertyDelta(1) == GroupTreePlan::PROP_OPACITY);
+    assert(plan.propertyDelta(0) == 0 && plan.propertyDelta(2) == 0);
     assert(plan.accept());
     nodes[1].x = 25.0f;
     nodes[1].y = -10.0f; // motion is a property delta, never a topology rebuild
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.propertyDelta(1) == (GroupTreePlan::PROP_X | GroupTreePlan::PROP_Y));
     assert(plan.accept());
     nodes[1].clipped = 1;
     nodes[1].clipRight = 50.0f; nodes[1].clipBottom = 40.0f;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+    assert(plan.propertyDelta(1) == GroupTreePlan::PROP_CLIP);
     assert(plan.accept());
     nodes[2].parent = 0;
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+    assert(plan.propertyDelta(2) == 0);
     assert(plan.accept());
     std::swap(nodes[2], nodes[3]);
     assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
@@ -78,6 +85,7 @@ void contracts() {
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = -1.0f; requireRejected(plan, broken);
     broken = nodes; broken[0].clipped = 1; broken[0].clipRight = std::numeric_limits<float>::infinity(); requireRejected(plan, broken);
     broken = nodes; broken[2].id = 900000; requireRejected(plan, broken);
+    assert(plan.propertyDelta(1) == 0); // a rejected input is not visible
     // Parent-before-child and unique IDs are insufficient for an atomic
     // stacking context: these children re-enter a completed group subtree.
     requireRejected(plan, {group(1), group(2, 0), image(100, 1),
@@ -174,6 +182,21 @@ void differential() {
         }
         const Decision actual = planner.stage(desired.data(), desired.size(), admits);
         assert(actual == expected);
+        if (actual == Decision::Unchanged || actual == Decision::Properties) {
+            // Independently compare all axes, even if a preceding node moved.
+            for (std::size_t i = 0; i < desired.size(); ++i) {
+                const auto &x = desired[i], &y = accepted[i];
+                std::uint8_t expectedBits = 0;
+                if (x.x != y.x) expectedBits |= GroupTreePlan::PROP_X;
+                if (x.y != y.y) expectedBits |= GroupTreePlan::PROP_Y;
+                if (x.opacity != y.opacity) expectedBits |= GroupTreePlan::PROP_OPACITY;
+                if (x.clipped != y.clipped || (x.clipped && (
+                        x.clipLeft != y.clipLeft || x.clipTop != y.clipTop
+                        || x.clipRight != y.clipRight || x.clipBottom != y.clipBottom)))
+                    expectedBits |= GroupTreePlan::PROP_CLIP;
+                assert(planner.propertyDelta(i) == expectedBits);
+            }
+        }
         switch (actual) {
             case Decision::Unchanged: ++noops; break;
             case Decision::Properties: ++properties; break;
@@ -259,5 +282,39 @@ void independentOrderOracle() {
     std::cout << "MayaGroupTreePlan independent paint-order oracle PASS "
               << accepted << " accepted, " << refused << " refused\n";
 }
+// At the native frame cap, one parent X move is ONE planned COM property
+// setter, not a walk of four setters per descendant. These are operation
+// counts, not a Windows GPU timing benchmark.
+void setterBudgetProof() {
+    constexpr std::array<std::size_t, 4> sizes{{100, 1000, 10000, 65536}};
+    for (std::size_t count : sizes) {
+        GroupTreePlan plan;
+        std::vector<GroupTreeNode> nodes;
+        nodes.reserve(count);
+        nodes.push_back(group(1));
+        for (std::size_t i = 1; i < count; ++i)
+            nodes.push_back(image(100 + static_cast<std::uint64_t>(i), 0));
+        assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+        assert(plan.accept());
+        nodes[0].x = 7.0f;
+        assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+        std::size_t setters = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::uint8_t bits = plan.propertyDelta(i);
+            while (bits) {
+                setters += bits & 1u;
+                bits >>= 1;
+            }
+        }
+        assert(setters == 1);
+        assert(plan.propertyDelta(0) == GroupTreePlan::PROP_X);
+        assert(plan.propertyDelta(count - 1) == 0);
+        assert(plan.accept());
+        assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+        assert(plan.propertyDelta(0) == 0);
+    }
+    std::cout << "MayaGroupTreeSetterBudget PASS: 100,1000,10000,65536 nodes, "
+              << "one changed X setter per scene\n";
+}
 } // namespace
-int main() { contracts(); differential(); independentOrderOracle(); }
+int main() { contracts(); differential(); independentOrderOracle(); setterBudgetProof(); }

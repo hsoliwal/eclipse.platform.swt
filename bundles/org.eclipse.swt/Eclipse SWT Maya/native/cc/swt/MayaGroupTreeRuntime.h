@@ -10,11 +10,15 @@
 // No separate renderer, native child widget or JNI owner is introduced.
 
 inline HRESULT setGroupedVisualProperties(IDCompositionVisual *visual,
-        IDCompositionEffectGroup *effect, const swt_maya::GroupTreeNode &node) noexcept {
-    HRESULT hr = visual->SetOffsetX(node.x);
-    if (SUCCEEDED(hr)) hr = visual->SetOffsetY(node.y);
-    if (SUCCEEDED(hr)) hr = effect->SetOpacity(node.opacity);
-    if (SUCCEEDED(hr)) {
+        IDCompositionEffectGroup *effect, const swt_maya::GroupTreeNode &node,
+        std::uint8_t bits) noexcept {
+    HRESULT hr = S_OK;
+    if ((bits & swt_maya::GroupTreePlan::PROP_X) != 0) hr = visual->SetOffsetX(node.x);
+    if (SUCCEEDED(hr) && (bits & swt_maya::GroupTreePlan::PROP_Y) != 0)
+        hr = visual->SetOffsetY(node.y);
+    if (SUCCEEDED(hr) && (bits & swt_maya::GroupTreePlan::PROP_OPACITY) != 0)
+        hr = effect->SetOpacity(node.opacity);
+    if (SUCCEEDED(hr) && (bits & swt_maya::GroupTreePlan::PROP_CLIP) != 0) {
         if (node.clipped) {
             const D2D_RECT_F clip = {node.clipLeft, node.clipTop,
                     node.clipRight, node.clipBottom};
@@ -138,11 +142,14 @@ inline jint applyGroupNativeFrame(Composition *c,
         }
         if (SUCCEEDED(hr) && update) {
             for (std::size_t i = 0; i < nodes.size(); ++i) {
-                hr = setGroupedVisualProperties(visuals[i], effects[i], nodes[i]);
+                const std::uint8_t bits = rebuild ? swt_maya::GroupTreePlan::PROP_ALL
+                        : c->groupTree.propertyDelta(i);
+                if (bits == 0) continue; // unchanged siblings cause no COM setter work
+                hr = setGroupedVisualProperties(visuals[i], effects[i], nodes[i], bits);
                 if (FAILED(hr)) break;
-                if (nodes[i].kind == swt_maya::GroupTreeNode::Image) {
-                    // Reset any stale scene-v1 affine matrix before switching
-                    // its borrowed image visual into the new group tree.
+                if (rebuild && nodes[i].kind == swt_maya::GroupTreeNode::Image) {
+                    // A prior scene-v1 affine transform needs one identity reset
+                    // on structural admission, not on each native animation step.
                     const D2D_MATRIX_3X2_F identity = {1, 0, 0, 1, 0, 0};
                     hr = visuals[i]->SetTransform(identity);
                     if (FAILED(hr)) break;
