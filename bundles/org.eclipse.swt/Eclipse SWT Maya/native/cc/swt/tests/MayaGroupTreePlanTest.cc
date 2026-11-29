@@ -4,6 +4,7 @@
  *******************************************************************************/
 #include "../MayaGroupTreePlan.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -187,5 +188,39 @@ void differential() {
               << " properties " << properties << " rebuilds " << rebuilds
               << " recovery " << retries << "\n";
 }
+// At the native frame cap, one parent X move is ONE planned COM property
+// setter, not a walk of four setters per descendant. These are operation
+// counts, not a Windows GPU timing benchmark.
+void setterBudgetProof() {
+    constexpr std::array<std::size_t, 4> sizes{{100, 1000, 10000, 65536}};
+    for (std::size_t count : sizes) {
+        GroupTreePlan plan;
+        std::vector<GroupTreeNode> nodes;
+        nodes.reserve(count);
+        nodes.push_back(group(1));
+        for (std::size_t i = 1; i < count; ++i)
+            nodes.push_back(image(100 + static_cast<std::uint64_t>(i), 0));
+        assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+        assert(plan.accept());
+        nodes[0].x = 7.0f;
+        assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+        std::size_t setters = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::uint8_t bits = plan.propertyDelta(i);
+            while (bits) {
+                setters += bits & 1u;
+                bits >>= 1;
+            }
+        }
+        assert(setters == 1);
+        assert(plan.propertyDelta(0) == GroupTreePlan::PROP_X);
+        assert(plan.propertyDelta(count - 1) == 0);
+        assert(plan.accept());
+        assert(plan.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+        assert(plan.propertyDelta(0) == 0);
+    }
+    std::cout << "MayaGroupTreeSetterBudget PASS: 100,1000,10000,65536 nodes, "
+              << "one changed X setter per scene\\n";
+}
 } // namespace
-int main() { contracts(); differential(); }
+int main() { contracts(); differential(); setterBudgetProof(); }
