@@ -115,6 +115,14 @@ public class Test_org_eclipse_swt_maya_Composition {
 				&& Math.abs(expected.blue - actual.blue) <= 2, "expected " + expected + ", was " + actual);
 	}
 
+    /** Diagnostic context for grouped-frame regression pixels; preserves existing callers. */
+    private static void assertNear(RGB expected, RGB actual, String context) {
+        assertTrue(Math.abs(expected.red - actual.red) <= 2
+                && Math.abs(expected.green - actual.green) <= 2
+                && Math.abs(expected.blue - actual.blue) <= 2,
+                context + ": expected " + expected + ", was " + actual);
+    }
+
     /**
      * Required real Windows-DWM test: multiple overlapping child image surfaces
      * must be composed into one isolated translucent native subtree, not each
