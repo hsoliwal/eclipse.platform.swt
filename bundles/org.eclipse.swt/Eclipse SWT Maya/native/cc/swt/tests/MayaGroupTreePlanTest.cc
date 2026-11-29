@@ -381,6 +381,45 @@ void groupedNoopGateProof() {
               << " state combinations, 100000 seeded gates, fast "
               << eligibleFrames << "\n";
 }
+// Structural identity is already unique after a committed frame; a
+// repeated no-op or property-only frame needs full ownership validation,
+// but must not revisit the duplicate-ID sorter. Changed identity and
+// explicit invalidation still require full duplicate refusal.
+void committedIdentityReuseProof() {
+    constexpr std::array<std::size_t, 5> lengths{{1, 128, 8192, 8193, 65536}};
+    for (std::size_t count : lengths) {
+        GroupTreePlan planner;
+        std::vector<GroupTreeNode> nodes;
+        nodes.reserve(count);
+        nodes.push_back(group(1));
+        for (std::size_t i = 1; i < count; ++i)
+            nodes.push_back(image(100 + static_cast<std::uint64_t>(i), 0));
+        assert(planner.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+        assert(planner.accept());
+        for (int round = 0; round < 8; ++round) {
+            assert(planner.stage(nodes.data(), nodes.size(), admits) == Decision::Unchanged);
+            assert(planner.accept());
+            nodes[0].x = static_cast<float>(round + 1);
+            assert(planner.stage(nodes.data(), nodes.size(), admits) == Decision::Properties);
+            assert(planner.propertyDelta(0) == GroupTreePlan::PROP_X);
+            assert(planner.accept());
+        }
+        if (count >= 3) {
+            auto duplicate = nodes;
+            duplicate.back().id = duplicate[duplicate.size() - 2].id;
+            assert(planner.stage(duplicate.data(), duplicate.size(), admits)
+                    == Decision::Rejected);
+            assert(planner.committedValid());
+            std::swap(nodes[1], nodes[2]);
+            assert(planner.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+            assert(planner.accept());
+        }
+        planner.invalidate();
+        assert(planner.stage(nodes.data(), nodes.size(), admits) == Decision::Rebuild);
+        assert(planner.accept());
+    }
+    std::cout << "MayaGroupCommittedIdentityReuse PASS 1,128,8192,8193,65536 nodes\n";
+}
 } // namespace
 int main() {
     contracts();
@@ -388,4 +427,5 @@ int main() {
     independentOrderOracle();
     setterBudgetProof();
     groupedNoopGateProof();
+    committedIdentityReuseProof();
 }
