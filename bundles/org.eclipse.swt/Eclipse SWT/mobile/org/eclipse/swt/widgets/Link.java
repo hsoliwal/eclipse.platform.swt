@@ -14,6 +14,7 @@ import org.eclipse.swt.accessibility.ACC;
 import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.GC;
+import org.eclipse.swt.graphics.Font;
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.Point;
 
@@ -27,6 +28,16 @@ public class Link extends Control {
     private Color linkForeground;
     private int alignment, leftMargin = 3, rightMargin = 3, topMargin = 3, bottomMargin = 3;
     private int armed = -1;
+    // Reuse the measured text extent as in Initiative31's text-cache owners.
+    // Only primitive dimensions and the current caller-owned Font are retained.
+    private Font measuredFont;
+    private int measuredDpiX, measuredDpiY, measuredTextWidth, measuredTextHeight;
+    private boolean textExtentValid;
+
+    private void invalidateTextExtent() {
+        textExtentValid = false;
+        measuredFont = null;
+    }
 
     public Link(Composite parent, int style) {
         super(parent, WidgetStylePolicy.WITHOUT_SCROLLBARS.applyAsInt(style));
@@ -85,6 +96,7 @@ public class Link extends Control {
         hitRects = new int[4 * segments.length];
         displayText = visible.toString();
         armed = -1;
+        invalidateTextExtent();
         publishAccessibility();
         redraw();
     }
@@ -207,26 +219,43 @@ public class Link extends Control {
 
     @Override public Point computeSize(int wHint, int hHint, boolean changed) {
         checkWidget();
-        int width = 0, height = 0, lineWidth = 0;
-        Image sample = new Image(display, 1, 1);
-        try {
-            GC gc = new GC(sample);
+        Font currentFont = getFont();
+        Point dpi = display.getDPI();
+        // SWT's changed hint is authoritative: a forced layout remeasures.
+        // Otherwise the same text/font/DPI avoids a new native image and GC.
+        if (changed || !textExtentValid || measuredFont != currentFont
+                || currentFont.isDisposed() || measuredDpiX != dpi.x || measuredDpiY != dpi.y) {
+            // A native measurement failure must not expose an earlier extent.
+            invalidateTextExtent();
+            int width = 0, height = 0, lineWidth = 0;
+            Image sample = new Image(display, 1, 1);
             try {
-                gc.setFont(getFont());
-                int lineHeight = Math.max(1, gc.textExtent("Mg").y);
-                height = lineHeight;
-                for (String segment : segments) {
-                    if (segment == null) {
-                        width = Math.max(width, lineWidth);
-                        lineWidth = 0; height += lineHeight;
-                    } else lineWidth += gc.textExtent(segment).x;
-                }
-                width = Math.max(width, lineWidth);
-            } finally { gc.dispose(); }
-        } finally { sample.dispose(); }
+                GC gc = new GC(sample);
+                try {
+                    gc.setFont(currentFont);
+                    int lineHeight = Math.max(1, gc.textExtent("Mg").y);
+                    height = lineHeight;
+                    for (String segment : segments) {
+                        if (segment == null) {
+                            width = Math.max(width, lineWidth);
+                            lineWidth = 0; height += lineHeight;
+                        } else lineWidth += gc.textExtent(segment).x;
+                    }
+                    width = Math.max(width, lineWidth);
+                } finally { gc.dispose(); }
+            } finally { sample.dispose(); }
+            // Commit only successfully measured values. A failed native GC
+            // must leave the cache invalid/retryable rather than half-updated.
+            measuredTextWidth = width;
+            measuredTextHeight = height;
+            measuredFont = currentFont;
+            measuredDpiX = dpi.x;
+            measuredDpiY = dpi.y;
+            textExtentValid = true;
+        }
         int border = 2 * getBorderWidth();
-        width += leftMargin + rightMargin + border;
-        height += topMargin + bottomMargin + border;
+        int width = measuredTextWidth + leftMargin + rightMargin + border;
+        int height = measuredTextHeight + topMargin + bottomMargin + border;
         return new Point(wHint == SWT.DEFAULT ? width : wHint + border,
                 hHint == SWT.DEFAULT ? height : hHint + border);
     }
