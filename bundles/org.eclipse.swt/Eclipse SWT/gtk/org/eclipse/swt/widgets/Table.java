@@ -2379,11 +2379,9 @@ public void clear (int start, int end) {
 	if (start == 0 && end == itemCount - 1) {
 		clearAll();
 	} else if ((style & SWT.VIRTUAL) != 0) {
-		virtualItems.forEachIndexed ((index, item) -> {
-            if (start <= index && index <= end) {
-                item.clear();
-            }
-		});
+		// The sparse DOOP lane is ordered. Inspect only live facades in the
+		// requested range, not every materialized row outside it.
+		virtualItems.forEachIndexedRange (start, end + 1, (index, item) -> item.clear ());
 		clearRowLanes (start, end);
 	} else {
 		for (int i=start; i<=end; i++) {
@@ -7529,8 +7527,10 @@ Point resizeCalculationsGTK3 (long widget, int width, int height) {
  */
 void checkSetDataInProcessBeforeRemoval(int start, int end) {
 	if ((style & SWT.VIRTUAL) != 0) {
-		virtualItems.forEachIndexed ((index, item) -> {
-			if (start <= index && index < end && item.settingData) {
+		// Fail at the same first in-range SetData owner, but begin at its
+		// binary-search location rather than scanning the entire facade directory.
+		virtualItems.forEachIndexedRange (start, end, (index, item) -> {
+			if (item.settingData) {
 				String message = "Cannot remove a table item while its data is being set. "
 						+ "At item " + index + " in range [" + start + ", " + end + ").";
 				throw new SWTException(message);
