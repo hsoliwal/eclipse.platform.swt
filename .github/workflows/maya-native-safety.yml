@@ -38,6 +38,8 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaCompositionChecksTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaCompositionDeltaTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaSparseZDeltaOracle.cc'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupTreePlan.h'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaGroupTreePlanTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFrameDirect.h'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFramePacket.h'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFrameView.h'
@@ -83,6 +85,8 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaCompositionChecksTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaCompositionDeltaTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaSparseZDeltaOracle.cc'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaGroupTreePlan.h'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/tests/MayaGroupTreePlanTest.cc'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFrameDirect.h'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFramePacket.h'
       - 'bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt/MayaFrameView.h'
@@ -140,6 +144,17 @@ jobs:
               -fsanitize=address,undefined -fno-omit-frame-pointer \
               "$root/tests/MayaSparseZDeltaOracle.cc" -o "/tmp/maya-sparse-z-${compiler}"
             ASAN_OPTIONS=detect_leaks=1 "/tmp/maya-sparse-z-${compiler}"
+          done
+      - name: C++17 hierarchical group-tree preflight, 120k differential frames and sanitizers
+        shell: bash
+        run: |
+          set -euo pipefail
+          root='bundles/org.eclipse.swt/Eclipse SWT Maya/native/cc/swt'
+          for compiler in g++ clang++; do
+            "$compiler" -std=c++17 -O1 -g -Wall -Wextra -Werror -pedantic \
+              -fsanitize=address,undefined -fno-omit-frame-pointer \
+              "$root/tests/MayaGroupTreePlanTest.cc" -o "/tmp/maya-group-tree-${compiler}"
+            ASAN_OPTIONS=detect_leaks=1 "/tmp/maya-group-tree-${compiler}"
           done
       - name: Typed native handles, allocator ABA and concurrent Display issuance
         shell: bash

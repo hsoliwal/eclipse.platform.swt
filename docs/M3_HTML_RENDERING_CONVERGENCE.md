@@ -261,3 +261,46 @@ argument-direction divergence. Native Win32 pixel/DWM qualification
 remains mandatory; standalone source/model testing is not that result.
 
 No donor or challenge implementation has been copied.
+
+
+## Hierarchical native Maya group-tree preflight (2026-11-29, source-sealed)
+
+This **does not yet render native group visuals**. The existing
+`LayeredViewport.LayerGroup` remains the logical Java owner, and
+`MayaGroupTreePlan.h` provides an opt-in, pure C++17 native frame preflight
+for a later additive, feature-negotiated DirectComposition grouped transaction.
+Existing `MayaComposition._nApply`, `_nApplyScene`, packed frames, native
+Control ownership, JNI exports and observable behavior are unchanged.
+
+An array of primitive `GroupTreeNode` records holds stable nonzero node IDs,
+parent indices (-1 for composition root), group/image kind, visibility, opacity,
+and optional clip rectangles. Group parents must precede descendants. The
+preflight rejects duplicate identity, missing/forward parents, non-group
+parents, depth >32, count >65,536, invalid flags, non-finite/out-of-range
+opacity or clips, and foreign image IDs via a caller-supplied owner predicate.
+There is **no COM mutation during `stage()`**. Its result is `Rejected`,
+`Unchanged`, `Properties`, or `Rebuild`. Only after the future native
+renderer has successfully committed its corresponding transaction may it
+call `accept()`; failures require `invalidate()`.
+
+The independent C++17 test exercises invalid requests, preserve-on-refusal,
+nested group moves, opacity and clip updates, forced cache invalidation and
+120,000 deterministic frame comparisons against a separate reference
+classifier. The exact source image passes GCC/Clang strict C++17 compilation
+and GCC ASan/UBSan locally. Existing native safety CI now includes the test
+with GCC and Clang sanitizers. This is **not** a Win32 pixel, JNI or actual
+nested-native-compositing result.
+
+Next additive native rendering leaf must create surface-less COM group visuals
+without taking ownership of caller SWT Images; map group IDs to stable
+composition-owned native resources; prevalidate all child tokens and ancestors;
+detach every moved visual from its prior parent *before* `AddVisual`; guarantee
+atomic sibling stacking and correctly isolated overlapping group opacity;
+use one compositor Commit; invalidate all caches on partial COM/Commit failure;
+and retain the painted fallback on older or non-Windows backends.
+Microsoft documents these constraints in `IDCompositionVisual::AddVisual`
+and `IDCompositionVisual2::SetOpacityMode`.
+
+Donor categories: DAG/topological ordering, bounded-depth graph validation,
+stable permutation identities, and deterministic differential oracles. No
+third-party algorithm or library implementation is copied.
