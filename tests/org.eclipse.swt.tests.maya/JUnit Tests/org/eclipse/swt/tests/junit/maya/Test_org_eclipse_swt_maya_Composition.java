@@ -148,6 +148,22 @@ public class Test_org_eclipse_swt_maya_Composition {
         assertNear(new RGB(255, 128, 128), screen(30, 30));
         assertNear(new RGB(128, 128, 255), screen(50, 50)); // isolated group alpha
         assertEquals(WHITE, screen(105, 30), "group-local clipping excludes overhang");
+        // Malformed topology, foreign native Image and nonfinite motion must
+        // fail before changing any COM visual or committing a partial frame.
+        int[] forwardParent = parents.clone();
+        forwardParent[2] = 3; // a descendant cannot be its parent's ancestor
+        assertNotEquals(0, MayaComposition.applyGroupTree(composition, ids, forwardParent,
+                flags, properties, ids.length));
+        long[] foreignLayer = ids.clone();
+        foreignLayer[3] = Long.MAX_VALUE;
+        assertNotEquals(0, MayaComposition.applyGroupTree(composition, foreignLayer, parents,
+                flags, properties, ids.length));
+        float[] invalidOffset = properties.clone();
+        invalidOffset[0] = Float.NaN;
+        assertNotEquals(0, MayaComposition.applyGroupTree(composition, ids, parents,
+                flags, invalidOffset, ids.length));
+        assertNear(new RGB(128, 128, 255), screen(50, 50),
+                "failed preflight preserved the previous native compositor scene");
         properties[0] = 30; // slide the entire native subtree; no membership rebuild
         assertEquals(0, MayaComposition.applyGroupTree(composition, ids, parents, flags,
                 properties, ids.length));
@@ -162,6 +178,27 @@ public class Test_org_eclipse_swt_maya_Composition {
         pump(250);
         assertEquals(RED, screen(35, 30));
         assertEquals(BLUE, screen(60, 50));
+        // Reparent a live group to the native root and back. The same blue
+        // image visual may have only one DirectComposition parent at a time.
+        properties[2] = 0.5f;
+        parents[2] = -1;
+        assertEquals(0, MayaComposition.applyGroupTree(composition, ids, parents,
+                flags, properties, ids.length));
+        assertEquals(0, MayaComposition._nWaitForCommit(composition));
+        pump(250);
+        assertEquals(BLUE, screen(60, 50), "unfaded top-level group is above faded ribbon");
+        parents[2] = 0;
+        assertEquals(0, MayaComposition.applyGroupTree(composition, ids, parents,
+                flags, properties, ids.length));
+        assertEquals(0, MayaComposition._nWaitForCommit(composition));
+        pump(250);
+        assertNear(new RGB(128, 128, 255), screen(60, 50),
+                "reparented overlapping child inherits the isolated group alpha");
+        properties[2] = 1;
+        assertEquals(0, MayaComposition.applyGroupTree(composition, ids, parents,
+                flags, properties, ids.length));
+        assertEquals(0, MayaComposition._nWaitForCommit(composition));
+        pump(250);
         // Legacy API must detach nested group parents before reattaching images.
         frame(new long[] { red, blue }, 20, 20, 1, 1, 60, 60, 1, 1);
         assertEquals(RED, screen(30, 30));
