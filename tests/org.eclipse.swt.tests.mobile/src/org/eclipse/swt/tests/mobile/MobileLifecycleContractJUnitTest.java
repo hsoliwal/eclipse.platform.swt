@@ -523,6 +523,69 @@ public final class MobileLifecycleContractJUnitTest {
 		assertEquals(2, selected.size(), "stale native actions cannot activate a disposed Link");
 	}
 
+
+	@Test void initiative31LinkReusesSizeMetricsAndRespectsFontDpiAndChangedHint() {
+		org.eclipse.swt.widgets.Link link = new org.eclipse.swt.widgets.Link(shell, SWT.LEFT);
+		link.setBounds(0, 0, 300, 52);
+		link.setText("See <a href=\"urn:docs\">docs</a>\nsecond line");
+		int graphicsBefore = platform.openedGraphics;
+		int imagesBefore = platform.images.size();
+		int createdBefore = platform.createdImages;
+		int disposedBefore = platform.disposedImages;
+
+		Point first = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "cold size measured once");
+		assertEquals(first, link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false));
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "cached size creates no second native GC");
+		Point hinted = link.computeSize(90, 30, false);
+		assertEquals(90 + 2 * link.getBorderWidth(), hinted.x);
+		assertEquals(30 + 2 * link.getBorderWidth(), hinted.y);
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "changing hints reuses intrinsic extents");
+
+		link.setMargins(9, 5, 9, 6);
+		Point margins = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+		assertEquals(first.x + 12, margins.x, "margins are applied after cached text measurement");
+		assertEquals(first.y + 5, margins.y);
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "margins do not invalidate text metrics");
+
+		link.setText("See <a href=\"urn:changed\">a different label</a>");
+		link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+		assertEquals(graphicsBefore + 2, platform.openedGraphics, "new text invalidates the size plan");
+
+		org.eclipse.swt.graphics.Font font =
+				new org.eclipse.swt.graphics.Font(display, "sans-serif", 20, SWT.NORMAL);
+		try {
+			link.setFont(font);
+			Point withFont = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+			assertEquals(graphicsBefore + 3, platform.openedGraphics, "new inherited font remeasures");
+			assertEquals(withFont, link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false));
+			assertEquals(graphicsBefore + 3, platform.openedGraphics);
+
+			platform.dpiY = 144;
+			Point withDpi = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+			assertEquals(graphicsBefore + 4, platform.openedGraphics, "new DPI invalidates metrics");
+			assertTrue(withDpi.y >= withFont.y, "increased DPI cannot reduce preferred line height");
+
+			link.computeSize(SWT.DEFAULT, SWT.DEFAULT, true);
+			assertEquals(graphicsBefore + 5, platform.openedGraphics,
+					"SWT changed=true requires an actual fresh measurement");
+
+			font.dispose();
+			assertThrows(RuntimeException.class,
+					() -> link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false),
+					"a disposed Font cannot bypass native SWT GC validation via the cache");
+		} finally {
+			link.setFont(null);
+			font.dispose();
+		}
+		assertEquals(imagesBefore, platform.images.size(), "no measurement image remains resident");
+		assertEquals(platform.createdImages - createdBefore, platform.disposedImages - disposedBefore,
+				"all measurement image handles were released");
+		assertEquals(platform.openedGraphics, platform.closedGraphics,
+				"all native graphics contexts close, including after measurement failure");
+		link.dispose();
+	}
+
 	@Test void initiative31GroupDrawsFrameAndTitleOnOneNativePeer() {
 		int beforePeers = platform.controls.size();
 		org.eclipse.swt.widgets.Group group = new org.eclipse.swt.widgets.Group(shell, SWT.NONE);
