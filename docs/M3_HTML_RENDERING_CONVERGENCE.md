@@ -304,3 +304,37 @@ and `IDCompositionVisual2::SetOpacityMode`.
 Donor categories: DAG/topological ordering, bounded-depth graph validation,
 stable permutation identities, and deterministic differential oracles. No
 third-party algorithm or library implementation is copied.
+
+
+## Optional native Maya grouped-frame JNI transaction (candidate, 2026-11-29)
+
+This stacked, opt-in native renderer follows the source-sealed C++17 group
+preflight and preserves all legacy Maya JNI descriptors and SWT public widgets.
+`MayaComposition.applyGroupTree` passes packed primitive groups and borrowed
+typed image-layer handles to one DirectComposition frame, with parent-first
+preflight, bounded depth/count, checked identifiers, normalized local offsets,
+group clips and isolated group opacity. Unsupported older DLLs return -1 and
+the application's painted `LayerGroup` remains authoritative.
+
+The actual native transaction creates surface-less group visuals, detaches
+existing image children from old root/group parents before reassignment,
+attaches ordered siblings bottom-to-top, and commits once. A successful frame
+publishes its retained group state; a failure invalidates the cached state and
+requires a new validated frame. Switching back to old `_nApply` detaches group
+visuals and reattaches original images, maintaining one-parent COM ownership.
+`IDCompositionVisual2::SetOpacityMode(LAYER)` is used when available, and
+Windows' documented default LAYER behavior is retained otherwise. This is not
+a new SWT native Control ownership or image allocation mechanism.
+
+The original MayaComposition JUnit class gains a Win32 pixel oracle for
+overlapping isolated group alpha, clipping, relative movement, repeated
+group property updates and legacy flat-frame recovery. On non-Windows,
+the new entrypoint is an explicit unsupported native stub. Existing HWND,
+D3D11/COM, image surface budget and checked JNI transport remain unchanged.
+
+**Merge gates:** exact-source Maven/OpenRewrite replay and fixed-point refusal,
+Windows MSVC compilation, physical DirectComposition pixels in one process,
+`-Xcheck:jni`, device loss and failed Commit recovery, native handle counts
+and p50/p95 frame timing. No GTK, macOS, iOS, Android or full HTML support is
+inferred from the Windows implementation. Any OS conditional compilation or
+Windows pixel test that has not run must be reported as not verified.
