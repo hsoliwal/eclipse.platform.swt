@@ -3635,14 +3635,22 @@ public final class LayeredViewport extends Canvas {
             group.nativeProps[at + 1] = (float) child.y;
             group.nativeProps[at + 2] = 1.0f;
         }
+        boolean first = !group.nativeActive;
         int result = backend.applyGroupTree(owner, group.nativeIds, group.nativeParents,
                 group.nativeFlags, group.nativeProps, n);
+        if (result == 0 && !isDisposed() && composition == owner && nativeBackend == backend) {
+            // The native frame may have committed even when an SWT callback
+            // changed the logical scene while it ran. Record the cleanup
+            // obligation before rejecting that now-stale Java frame: the
+            // caller's stopNativeGroup must send one zero-layer native frame
+            // instead of leaving an invisible-to-Java COM group on screen.
+            group.nativeActive = true;
+            nativeGroupActive = group;
+        }
         if (result != 0 || isDisposed() || composition != owner || nativeBackend != backend
-                || !group.nativeRequested || nativeGroupCandidate != group
-                || group.nativeRevision != admittedRevision) return false;
-        boolean first = !group.nativeActive;
-        group.nativeActive = true;
-        nativeGroupActive = group;
+                || nativeSyncPending || !group.nativeRequested
+                || nativeGroupCandidate != group || group.nativeRevision != admittedRevision)
+            return false;
         // The new grouped transaction has committed and detached every
         // former child visual. Retire its old fixed-size image handles now:
         // Maya _nRemoveLayer will see no current group-tree reference, so no

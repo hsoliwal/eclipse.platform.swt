@@ -2353,13 +2353,13 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
         private int applyResult;
         private long supported;
         private int capabilityQueries, sceneApplications, groupApplications;
-        private int groupApplicationsAtLastRemoval;
+        private int groupApplicationsAtLastRemoval, emptyNativeFrames;
         private boolean lastScene;
         private long[] lastGroupIds = new long[0];
         private int[] lastGroupParents = new int[0], lastGroupFlags = new int[0];
         private float[] lastGroupProperties = new float[0];
         private int[] submittedFlagArray, lastFlags = new int[0];
-        private Runnable onApply, onCapabilities, onUpload;
+        private Runnable onApply, onCapabilities, onUpload, onGroupApply;
         private long[] submittedHandleArray, lastHandles = new long[0];
         private float[] submittedPropertyArray, lastProperties = new float[0];
 
@@ -2406,6 +2406,7 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
             assertTrue(count >= 0 && count <= handles.length);
             assertTrue((long) count * 4 <= properties.length);
             applications++;
+            if (count == 0) emptyNativeFrames++;
             lastScene = false;
             submittedHandleArray = handles;
             submittedPropertyArray = properties;
@@ -2483,6 +2484,9 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
             }
             for (int i = 0; i < count * NativeLayers.GROUP_FLOATS; i++)
                 assertTrue(Float.isFinite(properties[i]), "all native group properties must be finite");
+            Runnable callback = onGroupApply;
+            onGroupApply = null;
+            if (callback != null) callback.run();
             return applyResult;
         }
 
@@ -2586,6 +2590,38 @@ public class Test_org_eclipse_swt_custom_LayeredViewport extends Test_org_eclips
             if (!viewport.isDisposed()) group.getLayer().remove();
             initial.dispose();
             replacement.dispose();
+        }
+    }
+
+    @Test
+    public void testNativeGroupCommitCallbackMustClearStaleCommittedVisuals()
+            throws ReflectiveOperationException {
+        RecordingNativeLayers backend = installRecordingNativeLayers();
+        backend.supported = NativeLayers.GROUP_TREE;
+        Image image = nativeTestImage(8, 8, SWT.COLOR_RED);
+        LayeredViewport.LayerGroup group = viewport.addLayerGroup("native callback frame", 0, 0, 90, 90);
+        var child = group.addImageChild("native child", image, 2, 2);
+        try {
+            // The native call succeeds, but synchronously mutates SWT while
+            // the Java group frame is in flight. It must not leave the
+            // committed native visual above the painted fallback.
+            backend.onGroupApply = () -> group.getLayer().setOpacity(128);
+            assertFalse(group.setNative(true), "callback invalidates the submitted native frame");
+            assertFalse(group.isNative());
+            assertEquals(128, group.getLayer().getOpacity());
+            assertEquals(1, backend.groupApplications);
+            assertTrue(backend.emptyNativeFrames >= 1,
+                    "a successful but stale native Commit must be cleared by a zero-layer frame");
+            assertEquals(1, backend.additions);
+            assertEquals(1, backend.removals);
+            assertTrue(backend.pixelsPerLayer.isEmpty());
+            assertSame(child, group.hitTestChild(3, 3), "logical painted child survives demotion");
+            assertFalse(image.isDisposed(), "caller owns the raster throughout");
+            group.setNative(false);
+        } finally {
+            backend.onGroupApply = null;
+            if (!viewport.isDisposed()) group.getLayer().remove();
+            image.dispose();
         }
     }
 

@@ -491,6 +491,14 @@ native upload, plus a failed replacement Commit that disposes both old and
 newly allocated surfaces. These are **Java/UI-layer native submission tests**, not
 DirectComposition pixel proof.
 
+A successful native group Commit can still be logically stale when a
+synchronous backend callback mutates the SWT group while it returns.
+The bridge records that committed native tree as active for cleanup,
+refuses to promote the stale Java scene, and sends a zero-layer native
+frame before restoring the painted pixels. A recording-backend test
+checks this exact callback, native reset, released image handles, logical
+child hit identity and caller-owned image lifetime.
+
 Required gates remain full SWT/JDT/JUnit compilation, Maven/OpenRewrite
 fixed-point replay and source drift refusal, real Windows MSVC/DWM tests,
 `-Xcheck:jni`, device-loss/multi-Display handle cleanup and native resource
