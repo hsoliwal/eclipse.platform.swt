@@ -260,6 +260,26 @@ final class VirtualItemStorage<T> {
 	}
 
 	/**
+	 * Traverses only the materialized entries in [start, endExclusive), in their
+	 * original logical order. The owner already keeps indices sorted: one lower
+	 * bound locates the first resident element, then only matching entries are
+	 * visited. This does not materialize missing facade objects, allocate a
+	 * snapshot or change selection, callback or stable item identity.
+	 *
+	 * <p>Like forEachIndexed, callbacks must not structurally mutate this store
+	 * while traversing it; callers perform widget-owned invalidation separately.
+	 */
+	void forEachIndexedRange (int start, int endExclusive, IndexedConsumer<? super T> consumer) {
+		Objects.requireNonNull (consumer, "consumer");
+		if (start < 0 || endExclusive < start) {
+			throw new IllegalArgumentException ("invalid materialized range");
+		}
+		for (int i = lowerBound (start); i < size && indices [i] < endExclusive; i++) {
+			consumer.accept (indices [i], valueAt (i));
+		}
+	}
+
+	/**
 	 * Drops materialized entries whose logical index is outside <code>[keepStart, keepEnd)</code>
 	 * and whose state has none of the <code>keepMask</code> bits, without shifting any logical
 	 * index. Returns the number of entries dropped.
