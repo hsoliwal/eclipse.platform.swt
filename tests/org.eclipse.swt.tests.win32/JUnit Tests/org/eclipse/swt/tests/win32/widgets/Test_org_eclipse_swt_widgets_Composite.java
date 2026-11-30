@@ -581,6 +581,61 @@ public class Test_org_eclipse_swt_widgets_Composite {
 		}
 	}
 
+
+	/**
+	 * DefWindowProc(WM_PRINT, PRF_CLIENT) synchronously dispatches
+	 * WM_PRINTCLIENT. The SWT Canvas paint listener disposes the receiver
+	 * inside that nested callback, before Widget's themed frame continuation.
+	 * The original native result path must not dereference a disposed widget
+	 * or leave the caller's offscreen HDC clipped after this reentrant return.
+	 */
+	@Test
+	public void test_themedWMPrintSurvivesCanvasDisposalDuringPrintClient() {
+		Canvas canvas = new Canvas(shell, SWT.BORDER);
+		try {
+			canvas.setBounds(10, 10, 128, 72);
+			shell.setSize(260, 180);
+			shell.open();
+			assertTrue((OS.GetWindowLong(canvas.handle, OS.GWL_EXSTYLE)
+					& OS.WS_EX_CLIENTEDGE) != 0, "Themed client edge is required");
+			Image image = new Image(display, 164, 100);
+			GC gc = new GC(image);
+			try {
+				gc.setBackground(display.getSystemColor(SWT.COLOR_MAGENTA));
+				gc.fillRectangle(image.getBounds());
+				int outsideBefore = OS.GetPixel(gc.handle, 148, 90);
+				assertTrue(outsideBefore != -1);
+				var clippingBefore = gc.getClipping();
+				int[] paintCount = {0};
+				GC[] eventGC = {null};
+				canvas.addPaintListener(event -> {
+					paintCount[0]++;
+					eventGC[0] = event.gc;
+					canvas.dispose();
+				});
+				long hwnd = canvas.handle;
+				assertTrue(OS.IsWindowVisible(hwnd));
+				OS.SendMessage(hwnd, OS.WM_PRINT, gc.handle,
+						OS.PRF_NONCLIENT | OS.PRF_CLIENT | OS.PRF_CHECKVISIBLE);
+				assertEquals(1, paintCount[0],
+						"WM_PRINTCLIENT must reenter the SWT Paint listener exactly once");
+				assertTrue(canvas.isDisposed(),
+						"The Canvas must have been disposed inside nested WM_PRINTCLIENT");
+				assertNotNull(eventGC[0], "WM_PRINTCLIENT must supply a temporary SWT Paint GC");
+				assertTrue(eventGC[0].isDisposed(), "WM_PRINTCLIENT must dispose the event GC after callback");
+				assertEquals(clippingBefore, gc.getClipping(),
+						"WM_PRINT reentry must restore the caller-owned HDC clip");
+				assertEquals(outsideBefore, OS.GetPixel(gc.handle, 148, 90),
+						"Reentrant WM_PRINT must not paint beyond the native window");
+			} finally {
+				gc.dispose();
+				image.dispose();
+			}
+		} finally {
+			if (!canvas.isDisposed()) canvas.dispose();
+		}
+	}
+
 	private static boolean isComposited(Control control) {
 		return (OS.GetWindowLong(control.handle, OS.GWL_EXSTYLE) & OS.WS_EX_COMPOSITED) != 0;
 	}

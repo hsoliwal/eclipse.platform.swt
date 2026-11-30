@@ -1917,38 +1917,51 @@ LRESULT paintThroughMaya (long wParam, long lParam) {
 @Override
 LRESULT WM_PRINTCLIENT (long wParam, long lParam) {
 	LRESULT result = super.WM_PRINTCLIENT (wParam, lParam);
-    if (result != null) {
-        return result;
-    }
+	if (result != null) {
+		return result;
+	}
 	if ((state & CANVAS) != 0) {
 		forceResize ();
+		/* Resize may synchronously dispatch SWT events and dispose the Canvas. */
+		if (isDisposed ()) return result;
 		int nSavedDC = OS.SaveDC (wParam);
-		RECT rect = new RECT ();
-		OS.GetClientRect (handle, rect);
-		if ((style & (SWT.NO_BACKGROUND | SWT.TRANSPARENT)) == 0) {
-			drawBackground (wParam, rect);
+		/* The caller owns this DC: do not modify it without a restorable snapshot. */
+		if (nSavedDC == 0) return result;
+		try {
+			RECT rect = new RECT ();
+			OS.GetClientRect (handle, rect);
+			if ((style & (SWT.NO_BACKGROUND | SWT.TRANSPARENT)) == 0) {
+				drawBackground (wParam, rect);
+			}
+			if (hooks (SWT.Paint) || filters (SWT.Paint)) {
+				GCData data = new GCData ();
+				data.device = display;
+				data.foreground = getForegroundPixel ();
+				Control control = findBackgroundControl ();
+				if (control == null) {
+					control = this;
+				}
+				data.background = control.getBackgroundPixel ();
+				data.font = SWTFontProvider.getFont(display, OS.SendMessage (handle, OS.WM_GETFONT, 0, 0), nativeZoom);
+				data.uiState = (int)OS.SendMessage (handle, OS.WM_QUERYUISTATE, 0, 0);
+				GC gc = createNewGC(wParam, data);
+				try {
+					Event event = new Event ();
+					event.gc = gc;
+					try {
+						event.setBounds(Win32DPIUtils.pixelToPoint(new Rectangle(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top), getAutoscalingZoom()));
+						if (plane != null) ViewportPlane.paint (this, event, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+						sendEvent (SWT.Paint, event);
+					} finally {
+						event.gc = null;
+					}
+				} finally {
+					gc.dispose ();
+				}
+			}
+		} finally {
+			OS.RestoreDC (wParam, nSavedDC);
 		}
-		if (hooks (SWT.Paint) || filters (SWT.Paint)) {
-			GCData data = new GCData ();
-			data.device = display;
-			data.foreground = getForegroundPixel ();
-			Control control = findBackgroundControl ();
-            if (control == null) {
-                control = this;
-            }
-			data.background = control.getBackgroundPixel ();
-			data.font = SWTFontProvider.getFont(display, OS.SendMessage (handle, OS.WM_GETFONT, 0, 0), nativeZoom);
-			data.uiState = (int)OS.SendMessage (handle, OS.WM_QUERYUISTATE, 0, 0);
-			GC gc = createNewGC(wParam, data);
-			Event event = new Event ();
-			event.gc = gc;
-			event.setBounds(Win32DPIUtils.pixelToPoint(new Rectangle(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top), getAutoscalingZoom()));
-			if (plane != null) ViewportPlane.paint (this, event, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
-			sendEvent (SWT.Paint, event);
-			event.gc = null;
-			gc.dispose ();
-		}
-		OS.RestoreDC (wParam, nSavedDC);
 	}
 	return result;
 }
