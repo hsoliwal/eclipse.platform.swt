@@ -133,5 +133,21 @@ void differentialAndWarmReuse() {
               << uniqueCases << ", duplicate " << duplicateCases
               << ", warm scratch capacity " << capacity << '\n';
 }
+// A gradually growing long-lived Composition can otherwise double scratch
+// capacity on its last 65,536-ID resize, retaining ~1 MiB rather than the
+// desired 512 KiB. Test a reproducible allocator-growth staircase.
+void boundedScratchHighWater() {
+    std::vector<std::uint64_t> scratch;
+    for (std::size_t count : {8193u, 16000u, 32000u, 65535u, 65536u}) {
+        std::vector<std::uint64_t> ids(count);
+        for (std::size_t i = 0; i < count; ++i)
+            ids[i] = static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ULL;
+        assert(swt_maya::sortAndCheckUniqueGroupIds(ids, scratch));
+        assert(std::is_sorted(ids.begin(), ids.end()));
+        assert(scratch.capacity() <= 65536);
+    }
+    std::cout << "MayaGroupRadixScratchBound PASS 65536 IDs, capacity "
+              << scratch.capacity() << "\n";
+}
 } // namespace
-int main() { contractTests(); differentialAndWarmReuse(); }
+int main() { contractTests(); differentialAndWarmReuse(); boundedScratchHighWater(); }
