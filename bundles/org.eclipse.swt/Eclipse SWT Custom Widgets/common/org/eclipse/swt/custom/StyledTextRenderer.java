@@ -2150,7 +2150,7 @@ void reset(Set<Integer> lines) {
     }
 	int resetLineCount = 0;
 	for (Integer line : lines) {
-		if (line >= 0 || line < lineCount) {
+		if (line >= 0 && line < lineCount) {
 			resetLineCount++;
 			store.resetSize(line.intValue());
 		}
