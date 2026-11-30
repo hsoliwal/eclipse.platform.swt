@@ -19,7 +19,7 @@ import org.eclipse.swt.events.*;
 import org.eclipse.swt.widgets.*;
 
 /**
- * The firing side of <code>SWT.Viewport</code> for widget implementations (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md):
+ * The firing side of <code>SWT.Viewport</code> for widget implementations:
  * a viewport calls {@link #report} from every place that moves its window of visible rows (scroll, resize, layout,
  * model delta, expand); the reporter coalesces the changes of one event-loop turn into one {@link ViewportEvent}
  * (one posted flush per turn), holds them while the widget is not part-visible, and adds {@link ViewportEvent#VISIBILITY}
