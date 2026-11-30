@@ -2695,7 +2695,9 @@ private LRESULT printThemedNonclientFrame (long hwnd, long hDC, long flags) {
 	int savedDC = OS.SaveDC (hDC);
 	try {
 		long code = callWindowProc (hwnd, OS.WM_PRINT, hDC, flags);
-		if (savedDC != 0) {
+		/* The native WM_PRINT proc may reenter SWT and dispose this Widget.
+		 * The caller's saved HDC must still be restored in finally. */
+		if (savedDC != 0 && !isDisposed ()) {
 			RECT rect = new RECT ();
 			if (OS.GetWindowRect (hwnd, rect)) {
 				int width = rect.right - rect.left;
