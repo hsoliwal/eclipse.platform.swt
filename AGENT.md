@@ -35,7 +35,7 @@
 - Required proof sequence: **inventory + history and provenance -> task packet/contract -> proposal/diff -> lint/static checks -> compile -> tests -> runtime/native checks when applicable -> replay/fixed point -> independent review -> serial admission**. Never invert verification order, self-certify model output, claim tests not run, or force-promote unknown semantics.
 - Capture before/after content identity, changed-file inventory, exact diff, verification commands/logs, receipts, unresolved obligations and honest `PASS/FAIL/BLOCKED/NOT_RUN` dispositions. Preserve output contract and session/event/TODO history; do not place private proof or recipe stores into clean public targets.
 
-**Related authority:** the existing repository `AGENTS.md`; [M3JDK merge governance](https://github.com/hsoliwal/M3jdk21/blob/master/.github/MERGE_GOVERNANCE.md); Synexia's locked M3Scale and MOP SDK invariants (see [MOP SDK policy proposal](https://github.com/hsoliwal/com.synexia/pull/18788)). This document adds policy; actual code correctness still requires repository-specific proof.
+**Related authority:** the existing repository `AGENTS.md`; [M3JDK merge governance](https://github.com/hsoliwal/M3jdk21/blob/master/.github/MERGE_GOVERNANCE.md); Synexia's locked M3Scale and MOP SDK invariants, whose MOP SDK policy proposal is maintained in the canonical recipe owner (private). This document adds policy; actual code correctness still requires repository-specific proof.
 
 ## 5. Known algorithm / pattern registry and unknown residue — mandatory
 <!-- MOP-KNOWN-ALGORITHM-PATTERN-20261118-1 -->
@@ -44,4 +44,4 @@ Before composing an atom, classify its algorithm and architectural pattern again
 
 Interfaces and signatures are the semantic skeleton; inline Javadoc and source-bound catalogue entries are persistent machine memory. Agents must retrieve this memory before changing code. Document each meaningful file atom and its composition graph, update just the affected dependency closure, revalidate bottom-up, and demonstrate bounded deterministic idempotence; no “best possible code” claim follows from atomization alone.
 
-**Canonical additive specification:** [SYNEXIA-MOP-SEMANTIC-ATOM-ALGEBRA-1](https://github.com/hsoliwal/com.synexia/blob/policy/mop-agent-history-20261118/docs/M3-SCALE/invariants/SYNEXIA-MOP-SEMANTIC-ATOM-ALGEBRA-1.md). This is an implementation obligation, **not** evidence of completed repository-wide atomization, exhaustive history review, or a qualified runtime build.
+**Canonical additive specification:** `SYNEXIA-MOP-SEMANTIC-ATOM-ALGEBRA-1`, maintained in the canonical recipe owner (private). This is an implementation obligation, **not** evidence of completed repository-wide atomization, exhaustive history review, or a qualified runtime build.

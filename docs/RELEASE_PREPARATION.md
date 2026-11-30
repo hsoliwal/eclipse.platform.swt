@@ -27,8 +27,9 @@ thread-affinity, disposal rules, accessibility, clipboard/drag-and-drop,
 printing or native resource ownership.
 
 The [developer guide](DEVELOPMENT_GUIDE.md) is the build/setup authority.
-`SYNEXIA_CONVERGENCE_MODEL.md` and `AGENTS.md` govern recipe provenance and
-receiving history. Do not copy donor recipe projects into this public target.
+`AGENTS.md` and the convergence model it refers to, which is maintained outside
+this repository, govern recipe provenance and receiving history. Do not copy
+donor recipe projects into this public target.
 
 ## Executed test coverage, not just test filenames
 

@@ -29,7 +29,7 @@ import org.junit.jupiter.params.*;
 import org.junit.jupiter.params.provider.*;
 
 /**
- * Brief rule 25 (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md): SWT fires <code>SWT.PartVisible</code> and
+ * SWT fires <code>SWT.PartVisible</code> and
  * <code>SWT.PartHidden</code> itself. A matrix of every trigger (setVisible of an ancestor, CTabFolder and TabFolder
  * selection, StackLayout top control, ExpandItem expand and collapse, zero size, shell minimize and restore,
  * setParent, setPartHidden) at nesting depths 0, 1, 3 and 8: exactly one event per transition with its cause and
