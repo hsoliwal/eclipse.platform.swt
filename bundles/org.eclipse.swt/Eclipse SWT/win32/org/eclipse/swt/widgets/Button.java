@@ -310,8 +310,21 @@ static int checkStyle (int style) {
 }
 
 /**
- * test
- * @return {@code ArrayList<String>} styles
+ * Returns the names of the <code>SWT</code> style constants that give the
+ * receiver's button type and alignment.
+ * <p>
+ * The first name, if present, is the button type: <code>"PUSH"</code>,
+ * <code>"ARROW"</code>, <code>"CHECK"</code>, <code>"RADIO"</code> or
+ * <code>"TOGGLE"</code>. It is followed, if present, by the alignment:
+ * <code>"CENTER"</code>, <code>"LEFT"</code> or <code>"RIGHT"</code> for a
+ * push, toggle, check or radio button, and <code>"UP"</code>,
+ * <code>"DOWN"</code>, <code>"LEFT"</code> or <code>"RIGHT"</code> for an
+ * arrow button. A name is left out when none of its constants is set in the
+ * receiver's style, so the list can be empty.
+ * </p>
+ *
+ * @return a new list of <code>SWT</code> style constant names, never <code>null</code>
+ *
  * @since 3.131
  */
 public ArrayList<String> getStyles() {
