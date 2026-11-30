@@ -51,7 +51,7 @@ public class StyleProcessor {
 					break;
 				}
 			} catch (NoSuchFieldException | IllegalAccessException e) {
-				// s is not a public SWT int constant: skip it without console output
+				// s is not a field of SWT: skip it without console output
 			}
 		}
 
@@ -78,7 +78,7 @@ public class StyleProcessor {
 						}
 					}
 				} catch (NoSuchFieldException | IllegalAccessException e) {
-					// s2, or a thenOneOf style, is not a public SWT int constant: skip it without console output
+					// s2, or a thenOneOf style, is not a field of SWT: skip it without console output
 				}
 			}
 

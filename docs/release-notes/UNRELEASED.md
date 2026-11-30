@@ -254,8 +254,9 @@ restriction tag:
   `LayeredViewport.LayerGroup.setNative(boolean)` and `isNative()` (#623).
 - **`org.eclipse.swt.graphics.BorderPainter`.**
 - **Windows only:** `org.eclipse.swt.widgets.StyleProcessor` (no `@since`) and
-  `Button.getStyles()`, whose Javadoc reads "test" and carries `@since 3.131`,
-  a version older than the upstream base.
+  `Button.getStyles()`, which carries `@since 3.131`, a version older than the
+  upstream base. #636 replaced its placeholder Javadoc ("test") with a
+  description of the returned list.
 
 ## Other changes visible to applications
 
@@ -471,8 +472,9 @@ According to its README:
 - **Platform-asymmetric public API:** `Tree.m3Splice`, `TreeItem.m3Splice`,
   `StyleProcessor` and `Button.getStyles()` exist only on Windows. Code that
   uses them compiles against the Windows fragment and fails elsewhere.
-- **`StyleProcessor` in shipped code** prints to `System.out` and calls
-  `printStackTrace()` for styles it does not know.
+- **`StyleProcessor`** no longer writes to the console (#636). Before #636 it
+  printed and called `printStackTrace()` for a style name that is not an SWT
+  field, which the shipped configuration never reached.
 - **`@since` values** do not match a released version (see "Open before
   release").
 - **Opt-in GTK3 bounded view:** not yet the default; see #603 for the open
