@@ -135,8 +135,8 @@ SWT source retains its original EPL/EDL or other per-file notices. See
 ## Validation and reproducibility
 
 The canonical reusable recipe, pinned pre/postimages, independent headless
-fixtures and execution receipts are owned by
-`hsoliwal/com.synexia:synexia-openrewrite-recipes/recipe-crates/swt-java2d-viewport-20261011`.
+fixtures and execution receipts are maintained outside this repository, in the
+canonical recipe owner (private).
 The recipe generates this target contribution from an exact reviewed baseline;
 it does not overwrite drifted or already-present additions.
 
