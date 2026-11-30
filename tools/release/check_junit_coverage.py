@@ -17,6 +17,11 @@ REQUIRED = ("Test_ItemBitSetDifferential", "Test_ItemBitSetMaximumPosition")
 REQUIRED_CLASSES = {"org.eclipse.swt.tests.junit." + name: name for name in REQUIRED}
 
 
+def local_name(tag: str) -> str:
+    """Recognize Surefire element tags with or without an XML namespace."""
+    return tag.rsplit("}", 1)[-1]
+
+
 def audit(reports_root: Path) -> dict:
     reports = sorted(reports_root.glob("TEST-*.xml")) if reports_root.is_dir() else []
     counts = {name: {"passed": 0, "failed": 0, "skipped": 0} for name in REQUIRED}
@@ -31,21 +36,34 @@ def audit(reports_root: Path) -> dict:
         except ET.ParseError as error:
             errors.append(f"{file.name}: {error}")
             continue
-        for case in root.iter():
-            if case.tag.rsplit("}", 1)[-1] != "testcase":
-                continue
-            full_name = case.get("classname", "").strip()
-            required_name = REQUIRED_CLASSES.get(full_name)
-            kinds = {child.tag.rsplit("}", 1)[-1] for child in case}
-            status = ("failed" if kinds & {"failure", "error"} else
-                      "skipped" if "skipped" in kinds else "passed")
-            total[status] += 1
-            if full_name:
-                counters = observed.setdefault(
-                    full_name, {"passed": 0, "failed": 0, "skipped": 0})
-                counters[status] += 1
-            if required_name is not None:
-                counts[required_name][status] += 1
+        # A passing class name is not execution evidence unless it belongs to
+        # a real Surefire suite and names an actual test method. Previous code
+        # accepted root-level and <properties>-nested synthetic testcases.
+        if local_name(root.tag) not in {"testsuite", "testsuites"}:
+            errors.append(f"{file.name}: expected Surefire testsuite root")
+            continue
+        for parent in root.iter():
+            for case in parent:
+                if local_name(case.tag) != "testcase":
+                    continue
+                if local_name(parent.tag) != "testsuite":
+                    errors.append(f"{file.name}: testcase outside testsuite")
+                    continue
+                if not case.get("name", "").strip():
+                    errors.append(f"{file.name}: missing testcase name")
+                    continue
+                full_name = case.get("classname", "").strip()
+                required_name = REQUIRED_CLASSES.get(full_name)
+                kinds = {local_name(child.tag) for child in case}
+                status = ("failed" if kinds & {"failure", "error"} else
+                          "skipped" if "skipped" in kinds else "passed")
+                total[status] += 1
+                if full_name:
+                    counters = observed.setdefault(
+                        full_name, {"passed": 0, "failed": 0, "skipped": 0})
+                    counters[status] += 1
+                if required_name is not None:
+                    counts[required_name][status] += 1
     valid = bool(reports) and not errors and all(
         stats["passed"] > 0 and stats["failed"] == 0 and stats["skipped"] == 0
         for stats in counts.values()
