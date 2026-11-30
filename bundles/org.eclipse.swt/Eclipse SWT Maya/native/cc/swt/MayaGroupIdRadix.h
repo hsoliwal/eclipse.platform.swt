@@ -44,6 +44,10 @@ inline bool sortAndCheckUniqueGroupIds(std::vector<std::uint64_t> &ids,
         return std::adjacent_find(ids.begin(), ids.end()) == ids.end();
     }
     if (count > SMALL_FRAME) {
+        // reserve(count) before resize(count) avoids geometric overgrowth
+        // from the previous high-water lane. The supported standard libraries
+        // admit exact requested capacity, bounding 65,536 IDs to 512 KiB.
+        if (scratch.capacity() < count) scratch.reserve(count);
         scratch.resize(count);
         std::uint64_t *read = ids.data();
         std::uint64_t *write = scratch.data();
