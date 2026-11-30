@@ -42,7 +42,6 @@ public class StyleProcessor {
 
 
 	public ArrayList<String> process(int style) {
-//		System.out.println("Int Style" + style);
 		ArrayList<String> finalList = new ArrayList<>();
 
 		for (String s: oneOfArr) {
@@ -52,8 +51,7 @@ public class StyleProcessor {
 					break;
 				}
 			} catch (NoSuchFieldException | IllegalAccessException e) {
-				System.out.println("Invalid Style: " + s);
-				e.printStackTrace(); // or handle gracefully
+				// s is not a public SWT int constant: skip it without console output
 			}
 		}
 
@@ -76,12 +74,11 @@ public class StyleProcessor {
 							}
 							break;
 						} else {
-							System.out.println("Not inside the oneArr: " + s2);
+							// s2 is not one of the oneOf styles: ignore it without console output
 						}
 					}
 				} catch (NoSuchFieldException | IllegalAccessException e) {
-					System.out.println("Invalid Style: " + s2);
-					e.printStackTrace();
+					// s2, or a thenOneOf style, is not a public SWT int constant: skip it without console output
 				}
 			}
 
