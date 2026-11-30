@@ -607,8 +607,10 @@ public class Test_org_eclipse_swt_widgets_Composite {
 				assertTrue(outsideBefore != -1);
 				var clippingBefore = gc.getClipping();
 				int[] paintCount = {0};
+				GC[] eventGC = {null};
 				canvas.addPaintListener(event -> {
 					paintCount[0]++;
+					eventGC[0] = event.gc;
 					canvas.dispose();
 				});
 				long hwnd = canvas.handle;
@@ -619,6 +621,8 @@ public class Test_org_eclipse_swt_widgets_Composite {
 						"WM_PRINTCLIENT must reenter the SWT Paint listener exactly once");
 				assertTrue(canvas.isDisposed(),
 						"The Canvas must have been disposed inside nested WM_PRINTCLIENT");
+				assertNotNull(eventGC[0], "WM_PRINTCLIENT must supply a temporary SWT Paint GC");
+				assertTrue(eventGC[0].isDisposed(), "WM_PRINTCLIENT must dispose the event GC after callback");
 				assertEquals(clippingBefore, gc.getClipping(),
 						"WM_PRINT reentry must restore the caller-owned HDC clip");
 				assertEquals(outsideBefore, OS.GetPixel(gc.handle, 148, 90),
