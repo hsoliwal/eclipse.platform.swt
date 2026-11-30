@@ -4,15 +4,15 @@
 > site or date has been chosen (see "Open before release"). The known release
 > blockers are listed first, under "Read this first".
 >
-> - Checked against `master` at `5b210df8be08` (merge of #631, 2026-11-30).
-> - Itemises the pull requests from #596 to #631 that reached `master`
+> - Checked against `master` at `f36e3a48104d` (merge of #632, 2026-11-30).
+> - Itemises the pull requests from #596 to #632 that reached `master`
 >   (merged 2026-11-25 to 2026-11-30). Earlier fork changes are described by
 >   area, not itemised. #612 reached `master` through #611, and #617 and #618
 >   through #616: they were merged into those pull requests' branches first.
->   #597 was closed without merging. #534, #632, #633 and #634 are open and
->   not covered.
-> - GitHub counts 601 merged pull requests in this fork (2026-10-03 to
->   2026-11-30). 538 of them were merged into `master`; the others were merged
+>   #597 was closed without merging. #534, #633 and #634 are open and not
+>   covered.
+> - GitHub counts 602 merged pull requests in this fork (2026-10-03 to
+>   2026-11-30). 539 of them were merged into `master`; the others were merged
 >   into other branches, and not all of those reached `master` (for example
 >   #579; see #604).
 > - Measured numbers are copied from the pull request named next to them.
@@ -38,7 +38,7 @@
   (`613b099f08`, `9a5f59e452`).
 - **GitHub Actions has not run in this repository since 2026-11-15.** The last
   run on `master` (SWT Matrix Build 43729881492) executed no desktop test, and
-  206 pull requests have been merged into `master` since. No Windows, macOS,
+  207 pull requests have been merged into `master` since. No Windows, macOS,
   GTK4 or Wayland test has run on a recent `master`. See "Test status".
 - **Default behaviour changed.** On Windows, `Table`, `Tree`, `List`, `Combo`,
   `Text`, `CoolBar`, `ExpandBar` and `Composite` run in viewport mode by
@@ -84,8 +84,8 @@ These are owner decisions. These notes do not decide them.
   is under "New public API".
 - **Upstream changes.** Restore the upstream 4.42 changes listed under "Known
   limitations", or confirm for each that a fork implementation supersedes it.
-  Separately, upstream `master` has 27 commits that the fork does not have yet,
-  including 4.42 RC1.
+  Separately, upstream `master` has 30 commits that the fork does not have yet
+  (on 2026-11-30), including 4.42 RC1.
 - **OSGi wiring.** Keep the capability-based fragment wiring, which comes from
   an upstream commit that upstream `master` does not contain (`27956de355`), or
   return to `p2.inf`.
@@ -95,9 +95,8 @@ These are owner decisions. These notes do not decide them.
   FreeBSD, Solaris, GTK on Windows and loongarch64.
 - **Licensing presentation.** See "Licensing facts". No decision is recorded
   here.
-- **Public documents.** #631 replaced 11 links to pages that are not public and
-  lists the files that still have such links; the open #632 proposes to replace
-  them.
+- **Public documents (done).** #631 and #632 replaced the links to pages that
+  are not public; #632 reports that no such link remains in the tree.
 
 ## What the fork is based on
 
@@ -108,9 +107,9 @@ These are owner decisions. These notes do not decide them.
     and RC2 are the same commit.
   - The last upstream release is 4.41 (tag `R4_41`, SWT 3.135.0). Upstream has
     no `R4_42` tag yet.
-- **Divergence:** on 2026-11-30, GitHub's compare shows the fork 3,821 commits
-  ahead of upstream `master` and 27 behind. The 27 include the two commits that
-  make up 4.42 RC1.
+- **Divergence:** on 2026-11-30, GitHub's compare shows the fork 3,823 commits
+  ahead of upstream `master` and 30 behind (upstream `master` at
+  `b11f6d7f8c`). The 30 include the two commits that make up 4.42 RC1.
 - **Requirements:** the fork keeps the `org.eclipse.swt` bundle and module
   names, the `org.eclipse.swt.*` packages and `JavaSE-21` as minimum Java.
 
@@ -134,8 +133,13 @@ These are owner decisions. These notes do not decide them.
 
 ## Each widget is its own viewport
 
-In viewport mode, a widget keeps its native rows, item objects and paint work
-bounded by what is on screen, inside the original widget class:
+In viewport mode, a widget keeps its native rows and paint work bounded by what
+is on screen, inside the original widget class. Item objects are created on
+demand and stay while the application holds them or they carry listeners or
+data. Exceptions: a VIRTUAL `Table` without a `VirtualPageSource` keeps the
+facades it filled pinned (#600), and the Windows `Table`'s type-ahead and column
+autosize scan every row (class comment of `TableViewport`). The fork's widgets
+also follow these rules:
 
 - no wrapper control, extra `Canvas` or scrolled control is added;
 - `SWT.VIRTUAL` is never forced on a widget;
@@ -174,17 +178,30 @@ control that lies outside the coordinate range Windows allows for child windows
 
 ### Mode switches and their defaults
 
-Each switch is a system property read once, when the class that uses it is
-initialised. Set it at JVM start.
+Each switch is a system property. Set it at JVM start. `swt.widget.mode*` in
+the widget classes listed above, `swt.visibility.*`, `swt.layout.skipNoop`,
+`swt.win32.nativeRegionBatch*`, `swt.gpu`, `swt.drawn.renderThread` and
+`swt.layerblend.native` are read once, when the class that uses them is
+initialised. The exceptions:
+
+- `org.eclipse.swt.custom.StyledText.content` is read for each `StyledText`
+  when it creates its default content;
+- the three GTK3 switches are read and cached per widget, when the widget
+  first needs them;
+- the Maya mode (`maya` or `gpu`) is read when each canvas or composite is
+  created.
 
 | Property | Default | Effect |
 |---|---|---|
-| `swt.widget.mode` | unset, which means `viewport` | `original` selects the upstream code paths in every widget class listed above. `custom`, `maya` (also spelled `m3` or `skia`) and `gpu` are accepted by the classes that implement them: on Windows `Table`, `Tree` and `List`, and `Canvas` (`maya`, `gpu`) through the Maya backend. A class that does not implement the requested mode uses viewport mode. Any other value is ignored with a log message, and the widget uses viewport mode. |
-| `swt.widget.mode.<SimpleClassName>` | unset | The same values for one widget class, for example `-Dswt.widget.mode.Table=original`. Overrides the global property. |
+| `swt.widget.mode` | unset, which means `viewport` | `original` selects the upstream code paths in every widget class listed above. `custom`, `maya` (also spelled `m3` or `skia`) and `gpu` are accepted by the classes that implement them: on Windows `Table`, `Tree` and `List`, and, through the Maya backend, `Canvas` and self-painting `Composite` subclasses (`maya`, `gpu`). A class that does not implement the requested mode falls back to viewport mode if it has one, otherwise to `original`. A value that names no mode is ignored with a log message and treated as `viewport`, with the same fallback. |
+| `swt.widget.mode.<SimpleClassName>` | unset | The same values for one widget class, for example `-Dswt.widget.mode.Table=original`. Overrides the global property; an invalid per-class value does not fall back to the global one. It is read only for the classes listed above and, for `maya` and `gpu`, for `Canvas` and self-painting `Composite` subclasses, where the most derived class with its own property decides. |
 | `swt.visibility.gate` (Windows) | on, unless `swt.widget.mode=original` | `false` restores the stock paths of the visibility gate (class comment of `EffectiveVisibility`) |
 | `swt.visibility.occlusion` (Windows) | on when the gate is on | `false` turns off only the occlusion tracker |
 | `swt.layout.skipNoop` (Windows) | on, unless `swt.widget.mode=original` | `false` calls `SetWindowPos` even when the bounds do not change, as stock SWT does |
 | `swt.win32.nativeRegionBatch` (Windows) | `false` | `true` uses native region batching. With libraries that lack the native entry it falls back to the Java path, unless `swt.win32.nativeRegionBatch.required=true` |
+| `swt.gpu` (Windows) | unset (off) | `gdi` or `retained` turns on retained paint planes beneath `GC`; `maya` (also `m3`, `skia`) also uses the Maya renderer. Only the Windows Display installs the hook; on GTK and Cocoa the stock behaviour stays (class comment of `RetainedPlanes`) |
+| `swt.drawn.renderThread` (Windows) | `false` | `true` draws the frames of the drawn modes (`custom`, `maya`, `gpu`) of `Table`, `Tree` and `List` on the Display's render thread |
+| `swt.layerblend.native` | `false` | `true` loads the optional `swt-layerblend` native library for layer blending; without it, the Java path is used |
 | `org.eclipse.swt.custom.StyledText.content` | unset | In viewport mode, `StyledText` installs a paged content model by default; `gap` restores the gap-buffer `DefaultContent` |
 | `org.eclipse.swt.internal.gtk.virtualTableBoundedView` (GTK3) | `false` | `true` attaches only the visible rows plus overscan of a VIRTUAL `Table` to the GtkTreeView (#603) |
 | `org.eclipse.swt.internal.gtk.virtualHorizontalViewport` (GTK3) | `false` | `true` adds a horizontal bounded view; it applies only together with the bounded view |
@@ -220,7 +237,8 @@ otherwise.
 | 3.138 | `Display.getPlatformCapabilities()`, `PlatformCapabilities` |
 | 3.138 | `Java2DCanvas.getScrollReuse()`, `setScrollReuse(boolean)` |
 
-New public API with **no** `@since` tag and no restriction tag on `master`:
+New public API on `master` without a fitting `@since` tag, and without a
+restriction tag:
 
 - **Border relief:** `Control.getBorderRelief`, `setBorderRelief`,
   `getBorderStyle`, `setBorderStyle`; `Composite.getBevelBorder`,
@@ -235,9 +253,9 @@ New public API with **no** `@since` tag and no restriction tag on `master`:
   `LayeredTransitions.fadeTo` (two overloads, #613), and
   `LayeredViewport.LayerGroup.setNative(boolean)` and `isNative()` (#623).
 - **`org.eclipse.swt.graphics.BorderPainter`.**
-- **Windows only:** `org.eclipse.swt.widgets.StyleProcessor` and
-  `Button.getStyles()`. The Javadoc of `getStyles()` reads "test" and says
-  `@since 3.131`.
+- **Windows only:** `org.eclipse.swt.widgets.StyleProcessor` (no `@since`) and
+  `Button.getStyles()`, whose Javadoc reads "test" and carries `@since 3.131`,
+  a version older than the upstream base.
 
 ## Other changes visible to applications
 
@@ -262,7 +280,7 @@ New public API with **no** `@since` tag and no restriction tag on `master`:
 - **New event type numbers 57, 58 and 59** (`PartVisible`, `PartHidden`,
   `Viewport`). Upstream's highest is 56 (`EmptinessChanged`).
 
-## Changes in #596 to #631
+## Changes in #596 to #632
 
 ### GTK (#596, #598, #599, #601, #603, #612, #624)
 
@@ -304,6 +322,11 @@ New public API with **no** `@since` tag and no restriction tag on `master`:
 - **#624:** `Table.clear(start, end)` and the SetData-in-progress check of a
   VIRTUAL GTK `Table` visit only the materialized rows in the range, found by
   binary search, instead of every materialized row. No timing is claimed.
+  - The change applies to the GTK VIRTUAL `Table` in every mode.
+  - The pull request states that it has no green native or PDE test run. Only
+    the headless `Test_VirtualItemStorage`, which includes its regression, has
+    passed (hsoliwal/nebula run 46335722855). The GTK3 `AllTests` run under
+    "Test status" predates it.
 
 ### All platforms (#600, #602)
 
@@ -323,6 +346,10 @@ New public API with **no** `@since` tag and no restriction tag on `master`:
     block of 64 lines (40 bytes per block). Measured on Windows on a loaded
     machine, at 60,000 wrapped lines the renderer height fell from 128.5 µs to
     2.5 µs. Paint, redraw, edit and scroll times were the same within noise.
+  - Not changed, according to #602: lines without a measured height (for
+    example while a re-wrap is in progress) are still visited one by one, an
+    edit still lays out every line above the top line, and the pixel searches
+    fall back to the old loop while any stored height is negative.
   - The layout cache of a `StyledText` taller than the display (for example
     sized to its content inside a `ScrolledComposite`) is capped by the display
     height. At 2,000 lines it went from 6,003 slots and 2,000 live layouts to
@@ -364,7 +391,7 @@ The Android bitmap copy no longer uses `@FastNative` (#619). The mobile `Link`
 caches its text extents (#620) and reports the VoiceOver link trait on iOS
 (#622). The mobile code is not part of the desktop bundles.
 
-### Build, CI and documentation (#628, #631)
+### Build, CI and documentation (#628, #631, #632)
 
 - **#628:** the headless workflow `doop-list-headless.yml` also compiles
   `VirtualItemStorage` and runs `Test_VirtualItemStorage` on Java 21. It has
@@ -373,6 +400,9 @@ caches its text extents (#620) and reports the VoiceOver link trait on iOS
   `docs/RELEASE_PREPARATION.md` no longer link to pages that are not public, and
   Javadoc no longer cites a document that is not in the repository. Comments
   and documentation only.
+- **#632:** the remaining documents and test comments no longer link to pages
+  that are not public or cite missing documents. Documentation and comments
+  only.
 
 ### Not itemised
 
@@ -387,8 +417,12 @@ caches its text extents (#620) and reports the VoiceOver link trait on iOS
 - According to `Eclipse SWT Maya/README.md`, the library started as HumbleUI
   Skija 0.116.3, was cut down to what SWT uses and renamed, and no Skija jar is
   used.
-- It is selected with `swt.widget.mode=maya` or with `SWT.MAYA` on a `Canvas`.
-  `SWT.MAYA` is marked `@noreference` (experimental).
+- It is selected with `swt.widget.mode=maya` (or `gpu`), globally or per
+  class. In that mode every `Canvas` subclass and every self-painting
+  `Composite` gets the backend. `SWT.MAYA` is honoured only in that mode, and is
+  needed only for a `GLCanvas` or an `SWT.EMBEDDED` canvas. With no such mode
+  set, every canvas paints as before (`Display.registerM3Canvas`,
+  `RasterCanvasFactory`). `SWT.MAYA` is marked `@noreference` (experimental).
 
 ## Mobile preview
 
@@ -431,10 +465,9 @@ According to its README:
 
   **Unverified:** a line-level comparison of the upstream 4.42-cycle commits
   flags more candidates that may be partly missing, for example `e199091e2d`
-  (GTK cached Tree child counts), `2d549b1c76` (macOS WebKit zoom keys),
-  `624254c9b2` (Windows Button focus rectangle) and `711b8fbda1` (StyledText
-  selection of many rows). Each needs review; a fork rewrite may supersede some
-  of them.
+  (GTK cached Tree child counts), `624254c9b2` (Windows Button focus rectangle)
+  and `711b8fbda1` (StyledText selection of many rows). Each needs review; a
+  fork rewrite may supersede some of them.
 - **Platform-asymmetric public API:** `Tree.m3Splice`, `TreeItem.m3Splice`,
   `StyleProcessor` and `Button.getStyles()` exist only on Windows. Code that
   uses them compiles against the Windows fragment and fails elsewhere.
@@ -472,13 +505,13 @@ Facts only. No licensing decision is recorded here.
     desktop test.
   - The last `master` run that executed the desktop test suites was SWT Matrix
     Build 37772479345 on 2026-10-08, on Java 25 at `17c8d0bc`: 5,052 tests,
-    5,020 passed, 28 skipped, 4 failed. 452 pull requests have been merged
+    5,020 passed, 28 skipped, 4 failed. 453 pull requests have been merged
     into `master` since.
 - **Runs in hsoliwal/nebula's CI:**
   - **GTK3 `AllTests` at SWT `448e608f81`** (merge of #601, 2026-11-25): run
     45626880970 built the GTK natives from source (`-Dnative=gtk.linux.x86_64`)
     and ran 7,507 tests with 0 failures, 0 errors and 519 skipped. Since then,
-    31 of the pull requests listed above have reached `master`.
+    32 of the pull requests listed above have reached `master`.
   - **`Test_VirtualItemStorage` at SWT `3bf3209f59`** (merge of #625): run
     46335722855 (2026-11-30) passed. `VirtualItemStorage.java` and
     `Test_VirtualItemStorage.java` are byte-identical on today's `master`.
