@@ -69,10 +69,11 @@ The scale-only `Test_M3SortFilterDifferential` runs its existing seeded campaign
 up to one million rows when the default suite selects it; qualify the added
 runtime and memory cost on each release platform.
 
-Use the [existing differential harness](https://github.com/hsoliwal/com.synexia/blob/develop/forks/eclipse.platform.swt/docs/m3/VIEWPORT_DIFFERENTIAL_HARNESS.md)
-and [release guide](https://github.com/hsoliwal/com.synexia/blob/develop/forks/eclipse.platform.swt/docs/m3/RELEASE.md) to supply the independent oracle,
-mode and budget. A missing recording may be reported as a JUnit skip, so the
-[exact M3 report gate](https://github.com/hsoliwal/com.synexia/blob/develop/forks/eclipse.platform.swt/docs/m3/release/REPORT_GATE.md) must follow a
+Use the existing differential harness and the
+[differential test requirements](../../docs/RELEASE_PREPARATION.md#registered-differentialoracle-tests-still-requiring-executed-evidence)
+to supply the independent oracle, mode and budget; the harness is maintained
+outside this repository. A missing recording may be reported as a JUnit skip, so
+the exact M3 report gate, also maintained outside this repository, must follow a
 successful complete `AllTests` run. It requires 245 passes in viewport mode and
 244 passes plus the existing one-method RowMath skip in original mode; all 11
 recorded-oracle methods must pass in both modes. The focused ordinary-only
@@ -95,8 +96,8 @@ They can be selected individually with `-Dtest` after the target is resolved and
 compiled. The recorded 7 November 2026 run used the actual GTK Java source set,
 Java 21, JUnit Platform 1.14.4 and JaCoCo 0.8.15. It passed 77/77 tests with zero
 skips or aborts. It did not execute native widget tests. Its exact class/source
-scope and raw counters are in
-[HEADLESS_20261107.json](https://github.com/hsoliwal/com.synexia/blob/develop/forks/eclipse.platform.swt/docs/m3/enhanced-api/coverage/HEADLESS_20261107.json).
+scope and raw counters are recorded in `HEADLESS_20261107.json`, which is
+maintained outside this repository.
 That historical run predates the two added ItemRange methods and one added
 RowExtents method in the reviewed PR #324 source. All three remain required
 in current reports, and the ItemRange adjacency repair needs fresh Java and
@@ -127,5 +128,7 @@ manually increased percentages. The per-widget coverage scripts under
 `docs/m3/*/coverage/` have platform and oracle prerequisites; a historical CSV is
 not a current release test result.
 
-The complete SWT M3 release requirements are in
-[RELEASE.md](https://github.com/hsoliwal/com.synexia/blob/develop/forks/eclipse.platform.swt/docs/m3/RELEASE.md).
+The SWT M3 release requirements published in this repository are in the
+[release preparation guide](../../docs/RELEASE_PREPARATION.md) and the
+[release-readiness guide](../../docs/RELEASE_READINESS.md). The complete release
+guide is maintained outside this repository.

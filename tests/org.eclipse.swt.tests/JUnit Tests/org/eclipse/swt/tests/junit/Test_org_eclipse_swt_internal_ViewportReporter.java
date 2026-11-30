@@ -26,7 +26,7 @@ import org.eclipse.swt.widgets.*;
 import org.junit.jupiter.api.*;
 
 /**
- * The viewport listener (brief rule 25 sub-rule, docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md) through its firing
+ * The viewport listener through its firing
  * helper: event sequences for a scroll, a resize, an expand, a model delta inside and outside the window, and
  * hide/show; exactly one event per coalesced change (one event-loop turn), nothing while not part-visible,
  * VISIBILITY on the first event after a PartVisible, and nothing tracked without a listener.

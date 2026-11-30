@@ -37,8 +37,8 @@ with the Skia release that Skija 0.116.3 was made with. The fragment `org.eclips
   (CALayer) take their place there. Linked with `d3d11.lib` and `dcomp.lib`.
 - `sources.txt`: 44 original sources; the optional Maya frame-protocol ingress adds the 45th source when rebuilt.
 - `maya.def`: the exports, which are `JNI_OnLoad`, `M3Canvas._nReplay`, the seven `MayaComposition` natives and the 233 Skija JNI functions reached by
-  SWT's code and the Maya backend tests (com.synexia `docs/M3-SCALE/runs/20261117-skija-absorb/REACHABLE_NATIVES_WITH_TESTS.txt`, traced by
-  `tools/skija_reach.py`). Production code alone reaches 209 of them.
+  SWT's code and the Maya backend tests (traced by `skija_reach.py`; the tool and its list of reached natives are
+  maintained outside this repository). Production code alone reaches 209 of them.
 - `cc/swt/MayaFramePacket.h` and `MayaFramePacket.cc`: independent
   little-endian bulk frame parser and opt-in JNI ingress. They add two symbols
   to the existing seven MayaComposition exports; neither old symbol nor
@@ -99,7 +99,7 @@ reproducible full build and native test qualification before the fragment is upd
   They are larger than the Windows library because the ICU data is linked in.
 - On the emulator, ART loads `libmaya.so`. `JNI_OnLoad` finds all its classes. M3Canvas draws through it.
 - A probe compared Android with Windows: per command kind, 40 seeded OpStreams drawn on a raster surface, pixels
-  hashed (com.synexia `docs/M3-SCALE/runs/20261117-maya-android/`). It runs under `dalvikvm64` with the maya classes
+  hashed; the probe and its results are maintained outside this repository. It runs under `dalvikvm64` with the maya classes
   dexed. 9 of 10 kinds give the same pixels on both:
   - FILL_RECT, DRAW_RECT, DRAW_LINE, DRAW_POINT;
   - FILL_OVAL, DRAW_OVAL;

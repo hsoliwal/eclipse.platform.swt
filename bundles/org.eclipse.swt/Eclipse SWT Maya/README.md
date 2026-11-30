@@ -41,8 +41,8 @@ library and no Skija jar is used.
 | properties `skija.library.path`, `skija.loadFromLibraryPath`, `skija.staticLoad`, `skija.logLevel` | `maya.library.path`, `maya.loadFromLibraryPath`, `maya.staticLoad`, `maya.logLevel` |
 | extraction folder `<java.io.tmpdir>/skija_<version>_<arch>` | `<java.io.tmpdir>/maya_<version>_<arch>` |
 
-The renaming tool is `maya_consolidate.py`, a fixed rule table that changes nothing when it is run a second time
-(com.synexia `docs/M3-SCALE/runs/20261117-maya-consolidate/`).
+The renaming tool is `maya_consolidate.py`, a fixed rule table that changes nothing when it is run a second time.
+The tool and the record of its run are maintained outside this repository.
 
 ## Loading
 
@@ -63,7 +63,7 @@ is. `maya.library.path` names a folder holding `maya.dll`; `maya.loadFromLibrary
 The 138 classes SWT needs and nothing more:
 
 - the 57 classes the Maya GC's compiled code reaches, together with the Skija classes those depend on (measured with
-  `skija_closure.py`, com.synexia `docs/M3-SCALE/runs/20261117-skija-absorb/`);
+  `skija_closure.py`, which is maintained outside this repository);
 - the classes their sources name, so that they compile;
 - the 41 classes the native library looks up by name when it loads.
 
@@ -73,8 +73,8 @@ Each of the 138 files starts with a line `// Changed for SWT (Apache-2.0 section
 
 - all 138: package moved to `org.eclipse.swt.internal.maya`;
 - 64: the methods SWT does not reach were removed (942 methods). A method was kept if any of these held:
-  - SWT's code or the Maya backend tests reach it (com.synexia `docs/M3-SCALE/runs/20261117-skija-absorb/tools/skija_reach.py`,
-    which also follows class initialisation, library callbacks and JDK callbacks);
+  - SWT's code or the Maya backend tests reach it (traced by `skija_reach.py`, which is maintained outside this
+    repository and also follows class initialisation, library callbacks and JDK callbacks);
   - it is a constructor, abstract or an override;
   - a kept method calls it (`skija_prune_fixpoint.py` with `SkijaPrune.java`).
 - 33: unused `import lombok...;` lines removed (the published sources are already delomboked);
