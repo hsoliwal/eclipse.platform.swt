@@ -1961,13 +1961,26 @@ void removeAllItems () {
 	checkWidget();
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-	GTK.gtk_list_store_clear (modelHandle);
+	clearModel ();
 	OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 	if (widths != null) {
 		widths.setAllUnmeasured (0);
 		if (variableRows) setVariableRows (false);
 		updateMeasuredColumn ();
 	}
+}
+
+void clearModel () {
+	// Bug 499850: gtk_list_store_clear is very slow with GTK_SELECTION_MULTIPLE
+	long selectionHandle = GTK.gtk_tree_view_get_selection (handle);
+	boolean changeMode = (style & SWT.MULTI) != 0;
+    if (changeMode) {
+        GTK.gtk_tree_selection_set_mode(selectionHandle, GTK.GTK_SELECTION_BROWSE);
+    }
+	GTK.gtk_list_store_clear (modelHandle);
+    if (changeMode) {
+        GTK.gtk_tree_selection_set_mode(selectionHandle, GTK.GTK_SELECTION_MULTIPLE);
+    }
 }
 
 /**
@@ -2340,7 +2353,7 @@ void setAllItems (String... items) {
 	}
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-	GTK.gtk_list_store_clear (modelHandle);
+	clearModel ();
 	OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 	if (widths != null) {
 		/* every row is replaced: the row-height mode follows the new items, chosen while the store is empty */
