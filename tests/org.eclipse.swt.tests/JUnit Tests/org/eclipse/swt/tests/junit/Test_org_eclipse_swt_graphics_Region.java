@@ -21,13 +21,16 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import org.eclipse.swt.SWT;
 import org.eclipse.swt.SWTException;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.graphics.Region;
+import org.eclipse.swt.widgets.Canvas;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Shell;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -925,6 +928,31 @@ public void test_coordinatesReachingIntegerMaxValue() {
 		assertTrue(region.intersects(10, 10, Integer.MAX_VALUE, 10));
 	} finally {
 		region.dispose();
+	}
+}
+
+@Test
+public void test_getClipping_intoRegionWithExistingHandle() {
+	Image image = new Image(display, 100, 100);
+	GC gc = new GC(image);
+	Shell shell = new Shell(display);
+	Canvas canvas = new Canvas(shell, SWT.NONE);
+	Region region = new Region(display);
+	try {
+		region.add(new Rectangle(0, 0, 50, 50));
+		// let the region materialize a native handle
+		canvas.setRegion(region);
+
+		gc.getClipping(region);
+
+		// a point inside the clipping but outside the previously described area
+		assertTrue(region.contains(75, 75), "region does not describe the clipping");
+	} finally {
+		canvas.setRegion(null);
+		region.dispose();
+		shell.dispose();
+		gc.dispose();
+		image.dispose();
 	}
 }
 
