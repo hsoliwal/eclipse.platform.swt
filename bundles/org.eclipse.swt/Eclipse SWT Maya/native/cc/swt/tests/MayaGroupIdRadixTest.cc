@@ -30,6 +30,35 @@ void contractTests() {
     oracle({0, 0}, scratch);
     oracle({std::numeric_limits<std::uint64_t>::max(), 0, 1, (1ULL << 63)}, scratch);
     oracle({0, (1ULL << 32), (1ULL << 63), (1ULL << 32), 0}, scratch);
+    // Full-size and threshold-adjacent monotone frames, with and without
+    // duplicate IDs, must be sorted and classified without radix scratch.
+    for (const std::size_t count : {8192u, 8193u, 16384u, 65536u}) {
+        std::vector<std::uint64_t> ascending(count);
+        for (std::size_t i = 0; i < count; ++i)
+            ascending[i] = (1ULL << 63) | static_cast<std::uint64_t>(i);
+        auto descending = ascending;
+        std::reverse(descending.begin(), descending.end());
+        oracle(ascending, scratch);
+        oracle(descending, scratch);
+        ascending.back() = ascending[ascending.size() - 2];
+        descending.front() = descending[1];
+        oracle(ascending, scratch);
+        oracle(descending, scratch);
+        std::vector<std::uint64_t> same(count, 0xFF12345600000122ULL);
+        oracle(same, scratch);
+    }
+    // High bytes that are identical in all IDs produce an odd number
+    // of effective radix passes: the final sorted copy must reach ids.
+    for (unsigned bits : {8u, 16u, 24u, 32u, 40u, 48u, 56u}) {
+        std::vector<std::uint64_t> values(16384);
+        const std::uint64_t mask = (1ULL << bits) - 1;
+        for (std::size_t i = 0; i < values.size(); ++i)
+            values[i] = (0xD200000000000000ULL & ~mask) |
+                    ((static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ULL) & mask);
+        oracle(values, scratch);
+        values.back() = values.front();
+        oracle(values, scratch);
+    }
     for (std::size_t count : {1u, 2u, 127u, 128u, 129u, 255u, 256u, 257u,
                               1024u, 65535u, 65536u}) {
         std::vector<std::uint64_t> values(count);
@@ -55,8 +84,11 @@ void differentialAndWarmReuse() {
     };
     // Heat the maximum admitted group to prove both small and large
     // randomized frames cause no further scratch reallocations.
-    std::vector<std::uint64_t> warmed(65536, 0);
-    assert(!swt_maya::sortAndCheckUniqueGroupIds(warmed, scratch));
+    std::vector<std::uint64_t> warmed(65536);
+    for (std::size_t i = 0; i < warmed.size(); ++i)
+        warmed[i] = static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ULL;
+    assert(swt_maya::sortAndCheckUniqueGroupIds(warmed, scratch));
+    assert(scratch.capacity() >= warmed.size());
     const std::size_t capacity = scratch.capacity();
     std::uint64_t uniqueCases = 0, duplicateCases = 0;
     for (int frame = 0; frame < 20000; ++frame) {
