@@ -2734,13 +2734,21 @@ public void test_virtualRemoveAll_queuedFrontierDoesNotRegrow() throws Exception
 			p.setExpanded(true);
 			TreeItem edge = p.getItem(250);
 			edge.getText();
-			Method frontier = Tree.class.getDeclaredMethod("requestVirtualFrontier", TreeItem.class);
+			assertEquals(256, gtkResidentChildCount(virtualTree, p), mode);
+			/*
+			 * Queue the parent-keyed frontier (the page-source frontier) near the resident edge: it checks only the
+			 * live, expanded parent and its logical count, so after removeAll it would regrow one chunk from a stale
+			 * count. The item-keyed requestVirtualFrontier (edge) would not discriminate: it returns once edge is
+			 * disposed.
+			 */
+			Method frontier = Tree.class.getDeclaredMethod("requestPageFrontier", TreeItem.class, int.class);
 			frontier.setAccessible(true);
-			frontier.invoke(virtualTree, edge);
+			frontier.invoke(virtualTree, p, 250);
 			armed[0] = true;
 			p.removeAll();
 			SwtTestUtil.processEvents();
 			assertEquals(0, p.getItemCount(), mode);
+			assertTrue(p.getExpanded(), mode);
 			assertEquals(0, gtkResidentChildCount(virtualTree, p), mode + ": the queued frontier must not regrow rows");
 			assertEquals(0, phantoms[0], mode + ": no SetData for removed children");
 		} finally {

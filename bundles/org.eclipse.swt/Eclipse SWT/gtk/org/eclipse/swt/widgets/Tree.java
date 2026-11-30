@@ -6258,6 +6258,8 @@ void remove (long parentIter, int start, int end) {
 		error (SWT.ERROR_INVALID_RANGE);
 	}
 	int topologyParentId = virtualTopology != null ? virtualParentId (parentIter) : VirtualTreeTopology.ROOT;
+	/* the root (null), or the parent facade in its slot, captured before any Dispose listener runs */
+	TreeItem topologyParent = parentIter == 0 || topologyParentId < 0 || topologyParentId >= items.length ? null : items [topologyParentId];
 	int placeholders = 0;
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
@@ -6271,7 +6273,7 @@ void remove (long parentIter, int start, int end) {
 			GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, value, -1);
 			TreeItem item = value [0] != -1 ? items [value [0]] : null;
 			if (item != null && !item.isDisposed ()) {
-				virtualResidentRowsRemoved (topologyParentId, start, placeholders);
+				virtualResidentRowsRemoved (topologyParent, topologyParentId, start, placeholders);
 				placeholders = 0;
 				/*
 				 * Bug 182598 - assertion failed in gtktreestore.c
@@ -6290,7 +6292,7 @@ void remove (long parentIter, int start, int end) {
 			}
 		}
 	} finally {
-		virtualResidentRowsRemoved (topologyParentId, start, placeholders);
+		virtualResidentRowsRemoved (topologyParent, topologyParentId, start, placeholders);
 		OS.g_free (iter);
 	}
 }
@@ -6303,9 +6305,8 @@ void remove (long parentIter, int start, int end) {
  * ends or throws, so counts, sibling indices and later facade bindings follow the native rows exactly.
  * Topology bookkeeping only: no row is created, no facade materialised and no SetData requested.
  */
-void virtualResidentRowsRemoved (int parentId, int childIndex, int count) {
-	if (count <= 0 || virtualTopology == null || usesVirtualNativeModel () || isDisposed ()) return;
-	if (parentId != VirtualTreeTopology.ROOT && !virtualTopology.contains (parentId)) return;
+void virtualResidentRowsRemoved (TreeItem item, int parentId, int childIndex, int count) {
+	if (count <= 0 || !virtualNativeParentLive (item, parentId)) return;
 	if (!virtualTopology.childCountKnown (parentId)) return;
 	int logicalCount = virtualTopology.childCount (parentId);
 	if (childIndex >= logicalCount) return;
@@ -6319,12 +6320,23 @@ void virtualResidentRowsRemoved (int parentId, int childIndex, int count) {
  * Only for the same live owner and slot (compare win32 TreeItem.removeAll).
  */
 void virtualChildrenRemoved (TreeItem item, int parentId) {
-	if (parentId < 0 || virtualTopology == null || usesVirtualNativeModel () || isDisposed ()) return;
-	if (item.isDisposed () || item.parent != this || items == null
-			|| parentId >= items.length || items [parentId] != item || !virtualTopology.contains (parentId)) return;
+	if (item == null || !virtualNativeParentLive (item, parentId)) return;
 	if (virtualTopology.childCountKnown (parentId) || virtualTopology.firstMaterializedChildId (parentId) >= 0) {
 		virtualTopology.setChildCount (parentId, 0);
 	}
+}
+
+/*
+ * The one guard of virtualResidentRowsRemoved and virtualChildrenRemoved: a live VIRTUAL tree in the native store,
+ * and a parent that is still the one the caller started with, either the root (item null, parentId ROOT) or the
+ * live facade item in its own slot (same owner, items [parentId] == item, slot in the topology). Once a listener
+ * disposed the parent or another item reused its slot, every later call is a no-op.
+ */
+boolean virtualNativeParentLive (TreeItem item, int parentId) {
+	if (virtualTopology == null || usesVirtualNativeModel () || isDisposed ()) return false;
+	if (item == null) return parentId == VirtualTreeTopology.ROOT;
+	return parentId >= 0 && !item.isDisposed () && item.parent == this && items != null
+			&& parentId < items.length && items [parentId] == item && virtualTopology.contains (parentId);
 }
 
 /**

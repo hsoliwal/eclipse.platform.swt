@@ -1414,7 +1414,7 @@ public void removeAll () {
 			GTK.gtk_tree_model_get (modelHandle, iter, Tree.ID_COLUMN, value, -1);
 			TreeItem item = value [0] != -1 ? parent.items [value [0]] : null;
 			if (item != null && !item.isDisposed ()) {
-				owner.virtualResidentRowsRemoved (topologyParentId, 0, placeholders);
+				owner.virtualResidentRowsRemoved (this, topologyParentId, 0, placeholders);
 				placeholders = 0;
 				item.dispose ();
 			} else {
@@ -1425,7 +1425,7 @@ public void removeAll () {
 			}
 		}
 	} finally {
-		owner.virtualResidentRowsRemoved (topologyParentId, 0, placeholders);
+		owner.virtualResidentRowsRemoved (this, topologyParentId, 0, placeholders);
 		OS.g_free (iter);
 	}
 	owner.virtualChildrenRemoved (this, topologyParentId);
