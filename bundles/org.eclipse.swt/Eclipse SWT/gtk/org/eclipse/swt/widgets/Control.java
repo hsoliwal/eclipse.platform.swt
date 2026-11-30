@@ -4354,8 +4354,12 @@ long gtk_draw (long widget, long cairo) {
     if ((state & OBSCURED) != 0) {
         return 0;
     }
-	GdkRectangle rect = new GdkRectangle ();
-	GDK.gdk_cairo_get_clip_rectangle (cairo, rect);
+	boolean hooksPaint = hooksPaint ();
+	GdkRectangle rect = null;
+	if (hooksPaint) {
+		rect = new GdkRectangle ();
+		GDK.gdk_cairo_get_clip_rectangle (cairo, rect);
+	}
 	/*
 	 * Modify the drawing of the widget with cairo_clip.
 	 * Doesn't modify input handling at this time.
@@ -4364,7 +4368,7 @@ long gtk_draw (long widget, long cairo) {
 	if (drawRegion) {
 		cairoClipRegion(cairo);
 	}
-    if (!hooksPaint()) {
+    if (!hooksPaint) {
         return 0;
     }
 	Event event = new Event ();
@@ -5565,7 +5569,7 @@ void flushQueueOnDnd() {
 }
 
 boolean sendDragEvent (int button, int stateMask, int x, int y, boolean isStateMask) {
-	if (OS.isWayland() && dragDetectionQueue != null) {
+	if (dragDetectionQueue != null && OS.isWayland()) {
 		// Flush events used to detect drag&drop just before sending `DragDetect` event.
 		// This is to maintain the same order of events as on other platforms.
 		flushQueueOnDnd();
@@ -5731,7 +5735,7 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 		 * event, similar to the way the caching logic does it when receiving a
 		 * MouseMove event. See bug 529126.
 		 */
-		if (OS.isWayland() && dragDetectionQueue != null) {
+		if (dragDetectionQueue != null && OS.isWayland()) {
 			/*
 			 * The first event in the queue will always be a MouseDown, as
 			 * the queue is only ever created if a MouseDown event is being cached.
@@ -5751,9 +5755,9 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 		 * hook these events. Without them queued a control with only a DragSource never detects
 		 * the drag (issue #1145).
 		 */
-		boolean waylandDragDetect = OS.isWayland()
-				&& ((type == SWT.MouseDown && button == 1 && (this.state & DRAG_DETECT) != 0 && wantDragDropDetection ())
-						|| dragDetectionQueue != null);
+		boolean waylandDragDetect = ((type == SWT.MouseDown && button == 1 && (this.state & DRAG_DETECT) != 0 && wantDragDropDetection ())
+				|| dragDetectionQueue != null)
+				&& OS.isWayland();
         if (!waylandDragDetect) {
             return true;
         }
@@ -7298,18 +7302,30 @@ boolean showMenu (int x, int y, int detail) {
 		if (menu != null && !menu.isDisposed ()) {
 			if (GTK.GTK4) {
 
+				/*
+				 * Parent the popover to the top handle: GtkTreeView keeps its header buttons'
+				 * CSS nodes under a node of its own, so gtk_widget_set_parent on it fails the
+				 * gtk_css_node_insert_after assertion. The location is relative to the
+				 * event handle, which the click gesture is attached to.
+				 */
+				long menuParent = topHandle ();
+				long eventHandle = eventHandle ();
+				double [] menuX = new double [] {x}, menuY = new double [] {y};
+                if (menuParent != eventHandle) {
+                    GTK4.gtk_widget_translate_coordinates(eventHandle, menuParent, x, y, menuX, menuY);
+                }
 				long temp = 0;
 				if (GTK.gtk_widget_get_parent(menu.handle) != 0) {
 					temp = OS.g_object_ref(menu.handle);
 					GTK.gtk_widget_unparent(menu.handle);
 				}
-				GTK.gtk_widget_set_parent(menu.handle, this.handle);
+				GTK.gtk_widget_set_parent(menu.handle, menuParent);
                 if (temp != 0) {
                     OS.g_object_unref(temp);
                 }
 
 
-				menu.setLocation(x, y);
+				menu.setLocation((int) menuX [0], (int) menuY [0]);
 				menu.setVisible(true);
 
 				return true;
