@@ -18,8 +18,10 @@ namespace swt_maya {
  * Maya group frame. Source IDs are copied from the input before this call;
  * this atom never touches COM, JNI regions, or the committed scene.
  *
- * Small frames retain the standard library's tuned sort. Larger frames use
- * eight stable byte-counting passes over two reusable primitive arrays.
+ * Already sorted/reverse-sorted frames return in linear time without scratch.
+ * Small unsorted frames retain the standard library's tuned sort. Larger frames
+ * use up to eight stable byte-counting passes over reusable primitive arrays,
+ * skipping uniform-byte lanes and copying back after an odd pass count.
  * The caller owns both vectors, so the scratch survives between frames.
  * The only possible allocation is scratch growth to a new high-water count.
  */
@@ -27,6 +29,20 @@ inline bool sortAndCheckUniqueGroupIds(std::vector<std::uint64_t> &ids,
         std::vector<std::uint64_t> &scratch) {
     constexpr std::size_t SMALL_FRAME = 8192;
     const std::size_t count = ids.size();
+    // Retained scene IDs commonly arrive in token order. A structural
+    // frame still needs duplicate checking, but fully ordered vectors do
+    // not need a comparison sort or any of the eight radix passes.
+    bool increasing = true, decreasing = true;
+    for (std::size_t i = 1; i < count; ++i) {
+        if (ids[i - 1] > ids[i]) increasing = false;
+        if (ids[i - 1] < ids[i]) decreasing = false;
+        if (!increasing && !decreasing) break;
+    }
+    if (increasing) return std::adjacent_find(ids.begin(), ids.end()) == ids.end();
+    if (decreasing) {
+        std::reverse(ids.begin(), ids.end());
+        return std::adjacent_find(ids.begin(), ids.end()) == ids.end();
+    }
     if (count > SMALL_FRAME) {
         scratch.resize(count);
         std::uint64_t *read = ids.data();
@@ -35,6 +51,12 @@ inline bool sortAndCheckUniqueGroupIds(std::vector<std::uint64_t> &ids,
             std::array<std::size_t, 256> offsets{};
             for (std::size_t i = 0; i < count; ++i)
                 ++offsets[static_cast<std::size_t>((read[i] >> shift) & 0xFFu)];
+            // A byte lane identical for every element cannot alter order.
+            // Skip it, rather than spending O(N) copying unchanged data.
+            std::size_t occupied = 0;
+            for (const std::size_t frequency : offsets)
+                occupied += static_cast<std::size_t>(frequency != 0);
+            if (occupied == 1) continue;
             std::size_t prefix = 0;
             for (std::size_t &bucket : offsets) {
                 const std::size_t frequency = bucket;
@@ -47,7 +69,9 @@ inline bool sortAndCheckUniqueGroupIds(std::vector<std::uint64_t> &ids,
             }
             std::swap(read, write);
         }
-        // Eight passes is even: the final ordered prefix resides in ids.
+        // Uniform high-order bytes may leave an odd number of passes;
+        // return the exact sorted prefix to the caller's original array.
+        if (read != ids.data()) std::copy(read, read + count, ids.data());
     } else {
         std::sort(ids.begin(), ids.end());
     }
