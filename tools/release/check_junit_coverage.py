@@ -23,14 +23,19 @@ def local_name(tag: str) -> str:
 
 
 def audit(reports_root: Path) -> dict:
-    reports = sorted(reports_root.glob("TEST-*.xml")) if reports_root.is_dir() else []
+    # A symlinked report root is not the caller's evidence directory.
+    root_is_link = any(path.is_symlink() for path in (reports_root, *reports_root.parents))
+    reports = sorted(reports_root.glob("TEST-*.xml")) if reports_root.is_dir() and not root_is_link else []
     counts = {name: {"passed": 0, "failed": 0, "skipped": 0} for name in REQUIRED}
     # All testcase observations make CI execution breadth measurable without
     # confusing class/test counts with instrumented statement/branch coverage.
     total = {"passed": 0, "failed": 0, "skipped": 0}
     observed = {}
-    errors = []
+    errors = ["reports root is a symlink"] if root_is_link else []
     for file in reports:
+        if file.is_symlink() or not file.is_file():
+            errors.append(f"{file.name}: symlinked or nonregular Surefire report")
+            continue
         try:
             root = ET.parse(file).getroot()
         except ET.ParseError as error:
@@ -74,6 +79,8 @@ def audit(reports_root: Path) -> dict:
                     continue
                 suite_counts["tests"] += 1
                 kinds = {local_name(child.tag) for child in case}
+                if "skipped" in kinds and kinds & {"failure", "error"}:
+                    errors.append(f"{file.name}: contradictory testcase outcome")
                 suite_counts["failures"] += int("failure" in kinds)
                 suite_counts["errors"] += int("error" in kinds)
                 suite_counts["skipped"] += int("skipped" in kinds)
@@ -97,6 +104,26 @@ def audit(reports_root: Path) -> dict:
                                              or not declared.isdecimal()
                                              or int(declared) != actual):
                     errors.append(f"{file.name}: inconsistent testsuite {label} count")
+        if kind == "testsuites":
+            # Optional outer counters must agree with all direct suite cases.
+            # They previously could contradict their children while a green
+            # receipt was still emitted.
+            aggregates = {label: 0 for label in ("tests", "failures", "errors", "skipped")}
+            for suite in suites:
+                for case in suite:
+                    if local_name(case.tag) != "testcase":
+                        continue
+                    tags = {local_name(child.tag) for child in case}
+                    aggregates["tests"] += 1
+                    for label, tag in (("failures", "failure"), ("errors", "error"),
+                                       ("skipped", "skipped")):
+                        aggregates[label] += int(tag in tags)
+            for label, actual in aggregates.items():
+                declared = root.get(label)
+                if declared is not None and (len(declared) > 20 or not declared.isascii()
+                                             or not declared.isdecimal()
+                                             or int(declared) != actual):
+                    errors.append(f"{file.name}: inconsistent testsuites {label} count")
     valid = bool(reports) and not errors and all(
         stats["passed"] > 0 and stats["failed"] == 0 and stats["skipped"] == 0
         for stats in counts.values()
