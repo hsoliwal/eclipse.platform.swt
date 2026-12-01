@@ -636,6 +636,60 @@ public class Test_org_eclipse_swt_widgets_Composite {
 		}
 	}
 
+	/**
+	 * The default themed WM_NCPAINT Canvas frame uses the same independent
+	 * X/Y native client exclusion as WM_PRINT and the explicit native bevel.
+	 * A non-client redraw must preserve the center of the drawable client,
+	 * including after transitions through degenerate native frame sizes.
+	 */
+	@Test
+	public void test_nativeDefaultThemedWmNcPaintPreservesCanvasClient() {
+		Canvas canvas = new Canvas(shell, SWT.BORDER);
+		try {
+			canvas.setBounds(10, 10, 96, 72);
+			shell.setSize(260, 180);
+			shell.open();
+			assertEquals(SWT.DEFAULT, canvas.getBorderRelief());
+			assertEquals(SWT.NONE, canvas.getBevelBorder());
+			assertTrue((OS.GetWindowLong(canvas.handle, OS.GWL_EXSTYLE)
+					& OS.WS_EX_CLIENTEDGE) != 0);
+			for (int extent : new int[] {0, 1, 2, 3, 4, 8, 12, 72}) {
+				canvas.setSize(extent, extent);
+				long hwnd = canvas.handle;
+				RECT rect = new RECT();
+				assertTrue(OS.GetWindowRect(hwnd, rect));
+				int width = rect.right - rect.left;
+				int height = rect.bottom - rect.top;
+				if (width > 20 && height > 20) {
+					int x = width / 2, y = height / 2;
+					long beforeDC = OS.GetWindowDC(hwnd);
+					assertTrue(beforeDC != 0, "Visible Canvas must have a window DC");
+					int before;
+					try {
+						before = OS.GetPixel(beforeDC, x, y);
+						assertTrue(before != -1, "Canvas client pixel must be readable");
+					} finally {
+						OS.ReleaseDC(hwnd, beforeDC);
+					}
+					OS.SendMessage(hwnd, OS.WM_NCPAINT, 1, 0);
+					long afterDC = OS.GetWindowDC(hwnd);
+					assertTrue(afterDC != 0, "Canvas window DC must remain available");
+					try {
+						assertEquals(before, OS.GetPixel(afterDC, x, y),
+								"Non-client paint must not redraw the center client pixel");
+					} finally {
+						OS.ReleaseDC(hwnd, afterDC);
+					}
+				} else {
+					OS.SendMessage(hwnd, OS.WM_NCPAINT, 1, 0);
+				}
+				assertFalse(canvas.isDisposed());
+			}
+		} finally {
+			canvas.dispose();
+		}
+	}
+
 	private static boolean isComposited(Control control) {
 		return (OS.GetWindowLong(control.handle, OS.GWL_EXSTYLE) & OS.WS_EX_COMPOSITED) != 0;
 	}
