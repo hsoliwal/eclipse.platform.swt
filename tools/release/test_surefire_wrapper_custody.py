@@ -223,5 +223,81 @@ class SurefireWrapperCustodyTest(unittest.TestCase):
         self.assertEqual(2, result['all_junit_testcases']['passed'])
 
 
+    def test_internal_dtd_entity_cannot_forge_executed_required_tests(self):
+        fake_cases = self.cases()
+        xml = ("<!DOCTYPE testsuite [<!ENTITY forged '" + fake_cases + "'>]>"
+               "<testsuite tests=\"2\" failures=\"0\">&forged;</testsuite>")
+        result = self.check(xml)
+        self.assertFalse(result['passed'])
+        self.assertEqual(0, result['all_junit_testcases']['passed'])
+        self.assertTrue(any('DOCTYPE not allowed' in e for e in result['parse_errors']))
+
+    def test_dtd_can_not_inject_two_suites_inside_testsuites_wrapper(self):
+        inner = ''.join('<testsuite name="' + cls + '">' +
+                        '<testcase classname="' + cls + '" name="testProof"/>' +
+                        '</testsuite>' for cls in FQCN)
+        xml = ("<!DOCTYPE testsuites [<!ENTITY forged '" + inner + "'>]>"
+               '<testsuites tests="2">&forged;</testsuites>')
+        result = self.check(xml)
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('DOCTYPE not allowed' in e for e in result['parse_errors']))
+
+    def test_external_system_doctype_refuses_even_without_entity_use(self):
+        xml = ('<!DOCTYPE testsuite SYSTEM "file:///not-a-surefire-report.dtd">'
+               '<testsuite tests="2">' + self.cases() + '</testsuite>')
+        result = self.check(xml)
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('DOCTYPE not allowed' in e for e in result['parse_errors']))
+
+    def test_public_doctype_refuses_even_without_entity_use(self):
+        xml = ('<!DOCTYPE testsuite PUBLIC "-//FAKE//SUREFIRE" "https://invalid.example/dtd">'
+               '<testsuite tests="2">' + self.cases() + '</testsuite>')
+        result = self.check(xml)
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('DOCTYPE not allowed' in e for e in result['parse_errors']))
+
+    def test_empty_internal_subset_does_not_override_doctype_refusal(self):
+        result = self.check('<!DOCTYPE testsuite []><testsuite tests="2">'
+                            + self.cases() + '</testsuite>')
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('DOCTYPE not allowed' in e for e in result['parse_errors']))
+
+    def test_xml_prolog_and_comment_cannot_hide_a_doctype(self):
+        xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+               '<!-- standard header -->\n'
+               '<!DOCTYPE testsuite [<!ENTITY alias "ignored">]>\n'
+               '<testsuite tests="2">' + self.cases() + '</testsuite>')
+        result = self.check(xml)
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('DOCTYPE not allowed' in e for e in result['parse_errors']))
+
+    def test_real_surefire_xml_declaration_without_doctype_still_passes(self):
+        xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + (
+            '<testsuite name="' + FQCN[0] + '" tests="1">'
+            '<testcase classname="' + FQCN[0] + '" name="testProof"/>'
+            '</testsuite>')
+        # Only one required class must never be mistaken for both.
+        result = self.check(xml)
+        self.assertFalse(result['passed'])
+        self.assertEqual(1, result['all_junit_testcases']['passed'])
+        self.assertEqual([], result['parse_errors'])
+
+    def test_literal_doctype_in_cdata_is_not_a_real_dtd(self):
+        first = (f'<testcase classname="{FQCN[0]}" name="testProof">'
+                 '<system-out><![CDATA[<!DOCTYPE fake [<!ENTITY x "payload">]>]]>'
+                 '</system-out></testcase>')
+        second = f'<testcase classname="{FQCN[1]}" name="testProof"/>'
+        result = self.check('<testsuite tests="2">' + first + second + '</testsuite>')
+        self.assertTrue(result['passed'])
+        self.assertEqual([], result['parse_errors'])
+
+    def test_literal_doctype_in_xml_comment_is_not_a_real_dtd(self):
+        xml = ('<testsuite tests="2"><!-- <!DOCTYPE fake [not a DTD]> -->'
+               + self.cases() + '</testsuite>')
+        result = self.check(xml)
+        self.assertTrue(result['passed'])
+        self.assertEqual([], result['parse_errors'])
+
+
 if __name__ == '__main__':
     unittest.main()

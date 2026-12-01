@@ -21,6 +21,18 @@ RERUN_FAILURES = {"flakyFailure", "flakyError", "rerunFailure", "rerunError"}
 FAILED_RESULTS = {"failure", "error"} | RERUN_FAILURES
 
 
+class DtdRejectingTreeBuilder(ET.TreeBuilder):
+    """Refuse DTD entity expansion rather than counting fabricated testcases.
+
+    ElementTree's default XMLParser expands internal entity definitions into
+    parsed elements. Genuine Surefire execution XML needs no DTD; forbid it
+    at the parser callback, not with a string scan that rejects valid CDATA.
+    """
+
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
+        raise ET.ParseError("DOCTYPE not allowed in Surefire execution evidence")
+
+
 def local_name(tag: str) -> str:
     """Recognize Surefire element tags with or without an XML namespace."""
     return tag.rsplit("}", 1)[-1]
@@ -41,7 +53,7 @@ def audit(reports_root: Path) -> dict:
             errors.append(f"{file.name}: symlinked or nonregular Surefire report")
             continue
         try:
-            root = ET.parse(file).getroot()
+            root = ET.parse(file, parser=ET.XMLParser(target=DtdRejectingTreeBuilder())).getroot()
         except ET.ParseError as error:
             errors.append(f"{file.name}: {error}")
             continue
