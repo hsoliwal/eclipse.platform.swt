@@ -2680,6 +2680,9 @@ public void test_virtualRemoveAll_insideSetData() throws Exception {
 					}
 				});
 				if (receiver) {
+					// p.getItem(1) above already requested p's data (TreeItem.getItem checks its parent's data). Clear
+					// p, which keeps its children and count, so that its SetData runs inside the asserted getText().
+					virtualTree.clear(0, false);
 					assertEquals("p", p.getText(), mode);
 				} else {
 					org.eclipse.swt.SWTException disposed = assertThrows(org.eclipse.swt.SWTException.class, c1::getText, mode);
