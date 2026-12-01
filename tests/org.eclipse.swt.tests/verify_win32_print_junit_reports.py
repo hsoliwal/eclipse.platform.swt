@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: EPL-2.0
 """Fail-closed admission of original SWT Win32 border/WM_PRINT JUnit cases.
 
 The native Windows suite must execute these methods, exactly once each, and
