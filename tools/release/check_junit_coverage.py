@@ -36,25 +36,52 @@ def audit(reports_root: Path) -> dict:
         except ET.ParseError as error:
             errors.append(f"{file.name}: {error}")
             continue
-        # A passing class name is not execution evidence unless it belongs to
-        # a real Surefire suite and names an actual test method. Previous code
-        # accepted root-level and <properties>-nested synthetic testcases.
-        if local_name(root.tag) not in {"testsuite", "testsuites"}:
+        # Testcase elements must belong to the actual Surefire root/suite tree.
+        # A nested <testsuite> under <properties> was previously counted as real
+        # execution even though no direct Surefire suite owned its cases.
+        kind = local_name(root.tag)
+        if kind == "testsuite":
+            suites = [root]
+        elif kind == "testsuites":
+            suites = []
+            for child in root:
+                if local_name(child.tag) == "testsuite":
+                    suites.append(child)
+                else:
+                    errors.append(f"{file.name}: unexpected testsuites child")
+        else:
             errors.append(f"{file.name}: expected Surefire testsuite root")
             continue
-        for parent in root.iter():
-            for case in parent:
+        if not suites:
+            errors.append(f"{file.name}: no direct Surefire testsuite")
+            continue
+        accepted_suites = {id(suite) for suite in suites}
+        accepted_cases = {id(case) for suite in suites for case in suite
+                          if local_name(case.tag) == "testcase"}
+        for node in root.iter():
+            name = local_name(node.tag)
+            if name == "testsuite" and id(node) not in accepted_suites:
+                errors.append(f"{file.name}: nested or misplaced testsuite")
+            elif name == "testcase" and id(node) not in accepted_cases:
+                errors.append(f"{file.name}: testcase outside direct Surefire testsuite")
+        for suite in suites:
+            # Counters must agree with actually present testcase nodes when
+            # Surefire supplies them. Missing counters remain valid for legacy
+            # synthetic receipts; contradictory counters are never silently ignored.
+            suite_counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+            for case in suite:
                 if local_name(case.tag) != "testcase":
                     continue
-                if local_name(parent.tag) != "testsuite":
-                    errors.append(f"{file.name}: testcase outside testsuite")
-                    continue
+                suite_counts["tests"] += 1
+                kinds = {local_name(child.tag) for child in case}
+                suite_counts["failures"] += int("failure" in kinds)
+                suite_counts["errors"] += int("error" in kinds)
+                suite_counts["skipped"] += int("skipped" in kinds)
                 if not case.get("name", "").strip():
                     errors.append(f"{file.name}: missing testcase name")
                     continue
                 full_name = case.get("classname", "").strip()
                 required_name = REQUIRED_CLASSES.get(full_name)
-                kinds = {local_name(child.tag) for child in case}
                 status = ("failed" if kinds & {"failure", "error"} else
                           "skipped" if "skipped" in kinds else "passed")
                 total[status] += 1
@@ -64,6 +91,12 @@ def audit(reports_root: Path) -> dict:
                     counters[status] += 1
                 if required_name is not None:
                     counts[required_name][status] += 1
+            for label, actual in suite_counts.items():
+                declared = suite.get(label)
+                if declared is not None and (len(declared) > 20 or not declared.isascii()
+                                             or not declared.isdecimal()
+                                             or int(declared) != actual):
+                    errors.append(f"{file.name}: inconsistent testsuite {label} count")
     valid = bool(reports) and not errors and all(
         stats["passed"] > 0 and stats["failed"] == 0 and stats["skipped"] == 0
         for stats in counts.values()
