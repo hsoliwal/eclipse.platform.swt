@@ -6257,6 +6257,10 @@ void remove (long parentIter, int start, int end) {
 	if (!(0 <= start && start <= end && end < itemCount)) {
 		error (SWT.ERROR_INVALID_RANGE);
 	}
+	int topologyParentId = virtualTopology != null ? virtualParentId (parentIter) : VirtualTreeTopology.ROOT;
+	/* the root (null), or the parent facade in its slot, captured before any Dispose listener runs */
+	TreeItem topologyParent = parentIter == 0 || topologyParentId < 0 || topologyParentId >= items.length ? null : items [topologyParentId];
+	int placeholders = 0;
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
     if (iter == 0) {
@@ -6269,6 +6273,8 @@ void remove (long parentIter, int start, int end) {
 			GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, value, -1);
 			TreeItem item = value [0] != -1 ? items [value [0]] : null;
 			if (item != null && !item.isDisposed ()) {
+				virtualResidentRowsRemoved (topologyParent, topologyParentId, start, placeholders);
+				placeholders = 0;
 				/*
 				 * Bug 182598 - assertion failed in gtktreestore.c
 				 * Removing an item while its data is being set will invalidate
@@ -6282,11 +6288,55 @@ void remove (long parentIter, int start, int end) {
 				OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 				GTK.gtk_tree_store_remove (modelHandle, iter);
 				OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+				placeholders++;
 			}
 		}
 	} finally {
+		virtualResidentRowsRemoved (topologyParent, topologyParentId, start, placeholders);
 		OS.g_free (iter);
 	}
+}
+
+/*
+ * In the native store (not usesVirtualNativeModel) the rows of a VIRTUAL parent are the resident prefix
+ * [0, resident) of its logical children, so a placeholder row (ID_COLUMN -1, or an id without a facade)
+ * that leaves the GtkTreeStore without destroyItem () is also the logical child at that coordinate.
+ * Remove that run of coordinates in one splice, before the next facade is disposed and when the loop
+ * ends or throws, so counts, sibling indices and later facade bindings follow the native rows exactly.
+ * Topology bookkeeping only: no row is created, no facade materialised and no SetData requested.
+ */
+void virtualResidentRowsRemoved (TreeItem item, int parentId, int childIndex, int count) {
+	if (count <= 0 || !virtualNativeParentLive (item, parentId)) return;
+	if (!virtualTopology.childCountKnown (parentId)) return;
+	int logicalCount = virtualTopology.childCount (parentId);
+	if (childIndex >= logicalCount) return;
+	virtualTopology.spliceCoordinates (parentId, childIndex, Math.min (count, logicalCount - childIndex), 0);
+}
+
+/*
+ * TreeItem.removeAll in the native store: once its resident rows are gone, the cold logical tail (never a
+ * native row) and any slot left without a facade go too, so getItemCount () answers 0 like the stock
+ * GtkTreeStore and no frontier, expansion or insertion re-creates the removed children as placeholders.
+ * Only for the same live owner and slot (compare win32 TreeItem.removeAll).
+ */
+void virtualChildrenRemoved (TreeItem item, int parentId) {
+	if (item == null || !virtualNativeParentLive (item, parentId)) return;
+	if (virtualTopology.childCountKnown (parentId) || virtualTopology.firstMaterializedChildId (parentId) >= 0) {
+		virtualTopology.setChildCount (parentId, 0);
+	}
+}
+
+/*
+ * The one guard of virtualResidentRowsRemoved and virtualChildrenRemoved: a live VIRTUAL tree in the native store,
+ * and a parent that is still the one the caller started with, either the root (item null, parentId ROOT) or the
+ * live facade item in its own slot (same owner, items [parentId] == item, slot in the topology). Once a listener
+ * disposed the parent or another item reused its slot, every later call is a no-op.
+ */
+boolean virtualNativeParentLive (TreeItem item, int parentId) {
+	if (virtualTopology == null || usesVirtualNativeModel () || isDisposed ()) return false;
+	if (item == null) return parentId == VirtualTreeTopology.ROOT;
+	return parentId >= 0 && !item.isDisposed () && item.parent == this && items != null
+			&& parentId < items.length && items [parentId] == item && virtualTopology.contains (parentId);
 }
 
 /**
