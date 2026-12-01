@@ -4,15 +4,16 @@
 > site or date has been chosen (see "Open before release"). The known release
 > blockers are listed first, under "Read this first".
 >
-> - Checked against `master` at `f36e3a48104d` (merge of #632, 2026-11-30).
-> - Itemises the pull requests from #596 to #632 that reached `master`
+> - Checked against `master` at `032c4a5213ff` (merge of #639, 2026-11-30).
+> - Itemises the pull requests from #596 to #639 that reached `master`
 >   (merged 2026-11-25 to 2026-11-30). Earlier fork changes are described by
 >   area, not itemised. #612 reached `master` through #611, and #617 and #618
 >   through #616: they were merged into those pull requests' branches first.
->   #597 was closed without merging. #534, #633 and #634 are open and not
->   covered.
-> - GitHub counts 602 merged pull requests in this fork (2026-10-03 to
->   2026-11-30). 539 of them were merged into `master`; the others were merged
+>   #597 was closed without merging. #534 is open and not covered. The drafts
+>   #640 and #641 are on HOLD and not merged; nothing from them ships (see
+>   "Known limitations").
+> - GitHub counts 609 merged pull requests in this fork (2026-10-03 to
+>   2026-11-30). 546 of them were merged into `master`; the others were merged
 >   into other branches, and not all of those reached `master` (for example
 >   #579; see #604).
 > - Measured numbers are copied from the pull request named next to them.
@@ -32,13 +33,13 @@
   - A build without `-Dnative=<ws.os.arch>` therefore packages libraries that
     this Java code does not load. Natives must be rebuilt for every platform.
 - **Some upstream 4.42 changes were lost in fork merges.** The upstream base
-  contains them; `master` does not. See "Known limitations" for the list. The
-  most visible ones: `GLCanvas` with `GtkGLArea` on Wayland and GTK4
-  (`60e34a5bef`) and Windows `TextLayout` tab stops at fractional zoom
-  (`613b099f08`, `9a5f59e452`).
+  contains them. #637 to #639 restored 13 of them, untested (see "Restored
+  upstream 4.42 changes"); the ones still missing from `master` are listed
+  under "Known limitations". The most visible one still missing: `GLCanvas`
+  with `GtkGLArea` on Wayland and GTK4 (`60e34a5bef`).
 - **GitHub Actions has not run in this repository since 2026-11-15.** The last
   run on `master` (SWT Matrix Build 43729881492) executed no desktop test, and
-  207 pull requests have been merged into `master` since. No Windows, macOS,
+  214 pull requests have been merged into `master` since. No Windows, macOS,
   GTK4 or Wayland test has run on a recent `master`. See "Test status".
 - **Default behaviour changed.** On Windows, `Table`, `Tree`, `List`, `Combo`,
   `Text`, `CoolBar`, `ExpandBar` and `Composite` run in viewport mode by
@@ -53,8 +54,8 @@
   - Some new public API exists only on Windows, and some has no `@since` tag.
 
   See "Other changes visible to applications" and "New public API".
-- **Many merged pull requests describe themselves as unqualified.** 61 merged
-  pull requests (56 of them into `master`) have "Draft" or "Hold" in their
+- **Many merged pull requests describe themselves as unqualified.** 62 merged
+  pull requests (57 of them into `master`) have "Draft" or "Hold" in their
   title. Their descriptions list native Windows, pixel, `-Xcheck:jni` or
   performance gates as not run. `docs/RELEASE_PREPARATION.md` states "RELEASE
   HOLD — native execution and qualification required".
@@ -82,8 +83,10 @@ These are owner decisions. These notes do not decide them.
 - **Untagged and Windows-only public API.** Publish it (add `@since`, implement
   it on every platform) or restrict it (`@noreference` or non-public). The list
   is under "New public API".
-- **Upstream changes.** Restore the upstream 4.42 changes listed under "Known
-  limitations", or confirm for each that a fork implementation supersedes it.
+- **Upstream changes.** Restore the upstream 4.42 changes still listed under
+  "Known limitations", or confirm for each that a fork implementation
+  supersedes it. #637 to #639 restored 13 others; the drafts #640 and #641
+  are on HOLD until GTK3 and GTK4 SWT JUnit can run.
   Separately, upstream `master` has 30 commits that the fork does not have yet
   (on 2026-11-30), including 4.42 RC1.
 - **OSGi wiring.** Keep the capability-based fragment wiring, which comes from
@@ -281,7 +284,7 @@ restriction tag:
 - **New event type numbers 57, 58 and 59** (`PartVisible`, `PartHidden`,
   `Viewport`). Upstream's highest is 56 (`EmptinessChanged`).
 
-## Changes in #596 to #632
+## Changes in #596 to #639
 
 ### GTK (#596, #598, #599, #601, #603, #612, #624)
 
@@ -357,13 +360,17 @@ restriction tag:
     219 and 219. Scrolling the parent to a band never shown before is 1 to
     4.5 ms slower, because those lines must be laid out.
 
-### Windows border relief (#604, #605, #606, #610)
+### Windows border relief (#604, #605, #606, #610, #634)
 
 Native bevel and etched borders refuse to paint on frames too small for them.
 They share one GDI client clip that checks the result of `ExcludeClipRect`, and
 themed `WM_PRINT` keeps the caller's DC. #604 restores a guard that #579 had
-merged only on a side branch. All four are marked HOLD; they state that native
-Windows tests were not run.
+merged only on a side branch. #634 handles a widget that is disposed while it
+prints: the themed `WM_PRINT` frame paint checks `isDisposed()` again after the
+native call, and `Composite`'s `WM_PRINTCLIENT` stops when `forceResize()`
+disposed the canvas, always disposes its temporary Paint `GC` and restores the
+caller's saved DC. All five are marked HOLD; they state that native Windows
+tests were not run.
 
 ### Layered viewport and the Maya backend (#609, #613, #615 to #618, #621, #623, #625 to #627, #629, #630)
 
@@ -392,7 +399,51 @@ The Android bitmap copy no longer uses `@FastNative` (#619). The mobile `Link`
 caches its text extents (#620) and reports the VoiceOver link trait on iOS
 (#622). The mobile code is not part of the desktop bundles.
 
-### Build, CI and documentation (#628, #631, #632)
+### Restored upstream 4.42 changes (#637, #638, #639)
+
+These upstream Eclipse SWT 4.42-cycle commits are in the fork's history, but
+their code was lost when fork merges were resolved. #637 to #639 apply them
+again inside the fork's own code and keep the fork's guards, extensions and
+braced code style.
+
+| Upstream commit | Change | Pull request |
+|---|---|---|
+| `6fd93fa298` | GTK4 port of `PrintDialog` (GTK `PrintDialog` and `Printer`) | #637 |
+| `50a2ccc60b` | Windows `GC` clipping into a region that already has a handle | #637 |
+| `624254c9b2` | Windows `Button` focus rectangle. Upstream's snippet is added as Snippet397, because the fork's Snippet395 is a different example | #637 |
+| `dc607acfb3` | GTK4 context-menu parent (GTK `Control`) | #637 |
+| `fb1b2143fc` | GTK drag detection before the `isWayland` check (GTK `Control`) | #637 |
+| `c8fa719325` | GTK `gtk_draw` clips only for Paint listeners (GTK `Control`) | #637 |
+| `613b099f08`, `9a5f59e452` | Windows `TextLayout` tab stops: no collapsed tab stops at fractional zoom, and tab stops resolved in points. `TextLayoutWin32Tests` is equal to upstream again | #638 |
+| `677457e00c` | `StyledTextRenderer` line size reset: only out-of-range line indexes stop being reset and counted. The rest of that commit is already covered by the fork's line store (#602) | #638 |
+| `88504ef620` | `Arrays.copyOf` and `clone` for array copies in common code, with no behaviour change. Upstream's `EventTable` hunk is not taken: the fork's code there already uses `Arrays.copyOf` | #639 |
+| `0a1e917be7` | `Arrays` utilities in the `CTabFolder` gradient setters | #639 |
+| `48ef8ad62f` | GTK: MULTI `List` models are cleared in browse selection mode (Bug 499850) | #639 |
+| `087e006f84` | GTK `Table` and `Tree`: the search column is set in one `updateSearchColumn` method | #639 |
+
+- **Windows `TextLayout` (#638):** tab stops are compared and accumulated in
+  points, and the final position is converted once. `setDefaultTabWidth`,
+  which `StyledText` already calls, now sets an exact space grid; on win32 it
+  was unused. According to #638, this fixes tabs that collapsed at 125%, 150%
+  and 175% zoom (eclipse.platform.ui#3052).
+- **GTK `Table.removeAll` (#639, a GTK behaviour restoration):** it again
+  resets the interactive-search column to the first column for searchable,
+  non-VIRTUAL tables. That upstream branch had been lost in the fork.
+- **Viewport code:** in the GTK `List`, `Table` and `Tree`, only the native
+  clear call and the search column change; residency, `SetData`, width
+  bookkeeping, `Emptiness.changed` and the virtual tree topology are unchanged,
+  and the GTK `Tree` keeps the fork's `usesVirtualNativeModel()` guard (#639).
+  #637 touches no `List`, `Table` or `Tree` viewport code, and #638 no viewport
+  residency or paint-bounding code.
+- **Not tested.** SWT JUnit (GTK3, GTK4, win32 and Cocoa), UI and pixel
+  checks, the natives, the Tycho build and API Tools were not run for any of
+  the three. #637 gives disabled Actions as the reason; #638 and #639 add that
+  this Java code loads native revision `r24`, which is not built yet (see
+  "Read this first"). The pull requests report javac 21 compiles of the GTK
+  and win32 source sets, and for #639 also Cocoa, with 0 errors.
+- **Held, not shipped:** the drafts #640 and #641 (see "Known limitations").
+
+### Build, CI and documentation (#628, #631, #632, #633)
 
 - **#628:** the headless workflow `doop-list-headless.yml` also compiles
   `VirtualItemStorage` and runs `Test_VirtualItemStorage` on Java 21. It has
@@ -404,11 +455,16 @@ caches its text extents (#620) and reports the VoiceOver link trait on iOS
 - **#632:** the remaining documents and test comments no longer link to pages
   that are not public or cite missing documents. Documentation and comments
   only.
+- **#633:** the release tool `tools/release/check_junit_coverage.py` counts a
+  test case only when it is a named `testcase` directly under a `testsuite` or
+  `testsuites` root; nine new Python tests cover this. No SWT Java code
+  changes.
 
 ### Not itemised
 
-#607 (CI), #608 (Javadoc of a test), #611 (test; it carries #612) and #614
-(Maya pixel test and its runner script).
+#607 (CI), #608 (Javadoc of a test), #611 (test; it carries #612), #614
+(Maya pixel test and its runner script) and #635 (these release notes). #636
+is described under "New public API" and "Known limitations".
 
 ## Optional Windows Maya backend
 
@@ -454,21 +510,29 @@ According to its README:
 ## Known limitations
 
 - **Upstream 4.42 changes missing from `master`.** The upstream base contains
-  them; merges into the fork lost them:
+  them; merges into the fork lost them. #637 to #639 restored 13 others (see
+  "Restored upstream 4.42 changes").
   - `GLCanvas` with `GtkGLArea` on Wayland and GTK4 (`60e34a5bef`);
-  - Windows `TextLayout` tab stops at fractional zoom (`613b099f08`,
-    `9a5f59e452`); `TextLayoutWin32Tests.java` on `master` is the 4.41 file;
   - the GTK `List.setSelection(String[])` fetch fix (`e2d1f88c37`);
   - the shared GTK cell-renderer lookups (`6e0937b7db`;
     `CellRenderers.java` is absent);
-  - part of the GTK4 `PrintDialog` port (`6fd93fa298`);
-  - an `Arrays.copyOf` cleanup in common code (`88504ef620`).
+  - the GTK cached `Tree` and `TreeItem` child counts (`e199091e2d`).
+
+  The draft #640 restores the last three, adapted to the fork's viewport
+  owners. It is on HOLD until GTK3 and GTK4 SWT JUnit, including the viewport
+  and virtual-tree suites, can run, and is not merged.
 
   **Unverified:** a line-level comparison of the upstream 4.42-cycle commits
-  flags more candidates that may be partly missing, for example `e199091e2d`
-  (GTK cached Tree child counts), `624254c9b2` (Windows Button focus rectangle)
-  and `711b8fbda1` (StyledText selection of many rows). Each needs review; a
-  fork rewrite may supersede some of them.
+  flags more candidates that may be partly missing, for example `711b8fbda1`
+  (StyledText selection of many rows). Each needs review; a fork rewrite may
+  supersede some of them.
+- **VIRTUAL GTK `Tree` after `TreeItem.removeAll()`:** in the default
+  `GtkTreeStore` mode (the only mode on GTK4), `removeAll()` removes the native
+  rows but keeps the logical child count. `getItemCount()` stays above 0, and
+  `getItem`, `getItems`, `setExpanded(true)` and `new TreeItem(parent, ...)`
+  re-create the removed children as placeholder rows and request `SetData`
+  for them. The fix, draft #641, is on HOLD for the same test gates and is not
+  merged.
 - **Platform-asymmetric public API:** `Tree.m3Splice`, `TreeItem.m3Splice`,
   `StyleProcessor` and `Button.getStyles()` exist only on Windows. Code that
   uses them compiles against the Windows fragment and fails elsewhere.
@@ -486,8 +550,8 @@ According to its README:
 
 Facts only. No licensing decision is recorded here.
 
-- 718 files on `master` contain `Apache-2.0 OR EPL-2.0`; the upstream base has
-  none.
+- 718 files on `master`, not counting these notes, contain
+  `Apache-2.0 OR EPL-2.0`; the upstream base has none.
 - `LICENSE`, `NOTICE` and `bundles/org.eclipse.swt/about.html` are unchanged
   from the upstream base.
 - The `org.eclipse.swt.maya` fragment manifest says
@@ -507,13 +571,14 @@ Facts only. No licensing decision is recorded here.
     desktop test.
   - The last `master` run that executed the desktop test suites was SWT Matrix
     Build 37772479345 on 2026-10-08, on Java 25 at `17c8d0bc`: 5,052 tests,
-    5,020 passed, 28 skipped, 4 failed. 453 pull requests have been merged
+    5,020 passed, 28 skipped, 4 failed. 460 pull requests have been merged
     into `master` since.
 - **Runs in hsoliwal/nebula's CI:**
   - **GTK3 `AllTests` at SWT `448e608f81`** (merge of #601, 2026-11-25): run
     45626880970 built the GTK natives from source (`-Dnative=gtk.linux.x86_64`)
     and ran 7,507 tests with 0 failures, 0 errors and 519 skipped. Since then,
-    32 of the pull requests listed above have reached `master`.
+    39 of the pull requests listed above have reached `master`, among them the
+    restored upstream changes of #637 to #639, which no test run covers.
   - **`Test_VirtualItemStorage` at SWT `3bf3209f59`** (merge of #625): run
     46335722855 (2026-11-30) passed. `VirtualItemStorage.java` and
     `Test_VirtualItemStorage.java` are byte-identical on today's `master`.
