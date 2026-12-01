@@ -124,5 +124,104 @@ class SurefireWrapperCustodyTest(unittest.TestCase):
         self.assertEqual(['other.Helper'], report['failed_class_names'])
 
 
+    def test_required_flaky_failure_is_not_a_clean_pass(self):
+        result = self._rerun_case('flakyFailure')
+        self.assertFalse(result['passed'])
+        self.assertEqual(1, result['testcase_counts'][checker.REQUIRED[0]]['failed'])
+
+    def test_required_flaky_error_is_not_a_clean_pass(self):
+        result = self._rerun_case('flakyError')
+        self.assertFalse(result['passed'])
+        self.assertEqual(1, result['testcase_counts'][checker.REQUIRED[0]]['failed'])
+
+    def test_required_rerun_failure_is_not_a_clean_pass(self):
+        result = self._rerun_case('rerunFailure')
+        self.assertFalse(result['passed'])
+        self.assertEqual(1, result['testcase_counts'][checker.REQUIRED[0]]['failed'])
+
+    def test_required_rerun_error_is_not_a_clean_pass(self):
+        result = self._rerun_case('rerunError')
+        self.assertFalse(result['passed'])
+        self.assertEqual(1, result['testcase_counts'][checker.REQUIRED[0]]['failed'])
+
+    def _rerun_case(self, tag):
+        # Surefire explicitly reports flaky* / rerun* under testcase but may
+        # declare zero *final* failures. A release gate still needs to see
+        # the failed attempt for each mandatory class.
+        first = (f'<testcase classname="{FQCN[0]}" name="testProof">'
+                 f'<{tag} message="previous failure"/></testcase>')
+        other = f'<testcase classname="{FQCN[1]}" name="testProof"/>'
+        return self.check('<testsuite tests="2" failures="0" errors="0" skipped="0">'
+                          + first + other + '</testsuite>')
+
+    def test_unrelated_flaky_failure_is_reported_without_changing_gate_scope(self):
+        unrelated = '<testcase classname="other.Flaky" name="flaky"><flakyFailure/></testcase>'
+        result = self.check('<testsuite tests="3" failures="0" errors="0">'
+                            + self.cases(unrelated) + '</testsuite>')
+        self.assertTrue(result['passed'])
+        self.assertEqual(['other.Flaky'], result['failed_class_names'])
+        self.assertEqual(1, result['all_junit_testcases']['failed'])
+
+    def test_unrelated_rerun_error_is_reported_without_changing_gate_scope(self):
+        unrelated = '<testcase classname="other.Flaky" name="flaky"><rerunError/></testcase>'
+        result = self.check('<testsuite tests="3" failures="0" errors="0">'
+                            + self.cases(unrelated) + '</testsuite>')
+        self.assertTrue(result['passed'])
+        self.assertEqual(['other.Flaky'], result['failed_class_names'])
+
+    def test_named_wrapped_suites_allow_properties_outside_testcase_counts(self):
+        inner = ''.join(f'<testsuite name="{cls}" tests="1"><properties/>'
+                        f'<testcase classname="{cls}" name="testProof"/>'
+                        '</testsuite>' for cls in FQCN)
+        self.assertTrue(self.check('<testsuites tests="2">' + inner + '</testsuites>')['passed'])
+
+    def test_named_surefire_suites_with_matching_testcase_classes_pass(self):
+        inner = ''.join(f'<testsuite name="{cls}" tests="1">'
+                        f'<testcase classname="{cls}" name="testProof"/>'
+                        '</testsuite>' for cls in FQCN)
+        self.assertTrue(self.check('<testsuites tests="2">'+inner+'</testsuites>')['passed'])
+
+    def test_mismatched_named_suite_cannot_impersonate_required_classes(self):
+        result = self.check('<testsuite name="other.Fake" tests="2">'
+                            + self.cases() + '</testsuite>')
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('classname differs' in msg for msg in result['parse_errors']))
+
+    def test_wrapped_named_suites_cannot_cross_attribute_required_methods(self):
+        inner = ''.join('<testsuite name="other.Fake" tests="1">'
+                        + f'<testcase classname="{cls}" name="testProof"/>'
+                        + '</testsuite>' for cls in FQCN)
+        result = self.check('<testsuites tests="2">'+inner+'</testsuites>')
+        self.assertFalse(result['passed'])
+        self.assertEqual(2, result['all_junit_testcases']['passed'])
+
+    def test_skipped_and_flaky_failure_is_contradictory(self):
+        first = (f'<testcase classname="{FQCN[0]}" name="testProof">'
+                 '<skipped/><flakyFailure/></testcase>')
+        second = f'<testcase classname="{FQCN[1]}" name="testProof"/>'
+        result = self.check('<testsuite>'+first+second+'</testsuite>')
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('contradictory testcase outcome' in x
+                            for x in result['parse_errors']))
+
+    def test_failure_and_error_same_testcase_are_contradictory(self):
+        first = (f'<testcase classname="{FQCN[0]}" name="testProof">'
+                 '<failure/><error/></testcase>')
+        second = f'<testcase classname="{FQCN[1]}" name="testProof"/>'
+        result = self.check('<testsuite>'+first+second+'</testsuite>')
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('contradictory testcase outcome' in x
+                            for x in result['parse_errors']))
+
+    def test_named_real_suite_with_standard_output_preserves_pass(self):
+        inner = ''.join(f'<testsuite name="{cls}" tests="1" errors="0">'
+                        f'<testcase classname="{cls}" name="testProof">'
+                        '<system-out>output</system-out></testcase></testsuite>'
+                        for cls in FQCN)
+        result = self.check('<testsuites tests="2">'+inner+'</testsuites>')
+        self.assertTrue(result['passed'])
+        self.assertEqual(2, result['all_junit_testcases']['passed'])
+
+
 if __name__ == '__main__':
     unittest.main()

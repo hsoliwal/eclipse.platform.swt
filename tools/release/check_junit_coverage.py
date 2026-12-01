@@ -15,6 +15,10 @@ from pathlib import Path
 REQUIRED = ("Test_ItemBitSetDifferential", "Test_ItemBitSetMaximumPosition")
 # Keep receipt keys stable, but admit only the actual SWT test-class identities.
 REQUIRED_CLASSES = {"org.eclipse.swt.tests.junit." + name: name for name in REQUIRED}
+# Surefire may report failed reruns under these distinct XML tags while
+# declaring zero final failures. They are not clean first-try test passes.
+RERUN_FAILURES = {"flakyFailure", "flakyError", "rerunFailure", "rerunError"}
+FAILED_RESULTS = {"failure", "error"} | RERUN_FAILURES
 
 
 def local_name(tag: str) -> str:
@@ -79,7 +83,8 @@ def audit(reports_root: Path) -> dict:
                     continue
                 suite_counts["tests"] += 1
                 kinds = {local_name(child.tag) for child in case}
-                if "skipped" in kinds and kinds & {"failure", "error"}:
+                if (("skipped" in kinds and kinds & FAILED_RESULTS)
+                        or ("failure" in kinds and "error" in kinds)):
                     errors.append(f"{file.name}: contradictory testcase outcome")
                 suite_counts["failures"] += int("failure" in kinds)
                 suite_counts["errors"] += int("error" in kinds)
@@ -88,8 +93,18 @@ def audit(reports_root: Path) -> dict:
                     errors.append(f"{file.name}: missing testcase name")
                     continue
                 full_name = case.get("classname", "").strip()
+                # In standard Surefire XML a named suite identifies the class
+                # whose methods it ran. An unrelated suite must not borrow
+                # required SWT class names in nested testcase attributes.
+                suite_name = suite.get("name", "").strip()
+                if suite_name and full_name and suite_name != full_name:
+                    errors.append(f"{file.name}: testcase classname differs from testsuite name")
                 required_name = REQUIRED_CLASSES.get(full_name)
-                status = ("failed" if kinds & {"failure", "error"} else
+                # Classify rerun/flaky elements as observed failed attempts,
+                # even if Maven ultimately marked the build successful.
+                # Suite-level final-failure counters still count only failure
+                # and error tags, so unrelated flaky tests remain diagnostic.
+                status = ("failed" if kinds & FAILED_RESULTS else
                           "skipped" if "skipped" in kinds else "passed")
                 total[status] += 1
                 if full_name:
