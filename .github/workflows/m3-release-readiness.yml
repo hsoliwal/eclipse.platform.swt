@@ -115,18 +115,98 @@ jobs:
             | xargs -0 -r sha256sum > "$RUNNER_TEMP/SWT_RELEASE_TEST_SOURCE_SHA256"
           test -s "$RUNNER_TEMP/SWT_RELEASE_UNIT_TESTS.log"
           test -s "$RUNNER_TEMP/SWT_RELEASE_TEST_SOURCE_SHA256"
-          python3 - "$RUNNER_TEMP/SWT_RELEASE_UNIT_TESTS.log" <<'PYTHON'
+          # Tests may not rewrite any tracked source after exact-head checkout.
+          git diff --quiet -- tools/release
+          sha256sum -c "$RUNNER_TEMP/SWT_RELEASE_TEST_SOURCE_SHA256"
+          python3 - "$RUNNER_TEMP/SWT_RELEASE_UNIT_TESTS.log" "$RUNNER_TEMP/SWT_RELEASE_TEST_SOURCE_SHA256" "$RUNNER_TEMP/SWT_RELEASE_TEST_EXECUTION.json" <<'PYTHON'
+          import json
           import pathlib
           import re
           import sys
 
-          log = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')
-          match = re.search(r'^Ran ([0-9]+) tests? in ', log, re.MULTILINE)
-          if not match or int(match.group(1)) < 89:
-              raise SystemExit('REFUSED: fewer than 89 SWT release source tests executed')
-          if re.search(r'^OK$', log, re.MULTILINE) is None:
-              raise SystemExit('REFUSED: SWT release source tests were not all successful')
-          print('SWT_RELEASE_SOURCE_TESTS_PASS tests=' + match.group(1))
+          log_path, checksums_path, receipt_path = map(pathlib.Path, sys.argv[1:4])
+          log_lines = log_path.read_text(encoding='utf-8').splitlines()
+          nonempty = [line.strip() for line in log_lines if line.strip()]
+          summaries = [re.fullmatch(r'Ran ([0-9]+) tests? in [0-9.]+s', line)
+                       for line in log_lines]
+          summaries = [match for match in summaries if match]
+          if len(summaries) != 1 or nonempty[-1:] != ['OK']:
+              raise SystemExit('REFUSED: missing, ambiguous or non-successful unittest receipt')
+          executed = int(summaries[0].group(1))
+          minimums = {
+              'test_check_junit_coverage': 5,
+              'test_junit_class_identity': 19,
+              'test_surefire_structural_identity': 9,
+              'test_surefire_suite_hierarchy': 13,
+              'test_surefire_wrapper_custody': 43,
+          }
+          if executed < sum(minimums.values()):
+              raise SystemExit('REFUSED: insufficient total SWT release source tests')
+          observed = sum(line.rstrip().endswith(' ... ok') for line in log_lines)
+          if observed != executed:
+              raise SystemExit('REFUSED: reported test count differs from completed test results')
+          # Assert actual method identities from every mandatory suite. A raw total
+          # can be replaced by unrelated tests without exercising the evidence parser.
+          seen = {}
+          pattern = re.compile(
+              r'^(test_[a-zA-Z0-9_]+) \((test_[a-zA-Z0-9_]+)\.[a-zA-Z0-9_]+\.\1\) \.\.\. ok$')
+          for line in log_lines:
+              match = pattern.fullmatch(line)
+              if match:
+                  seen.setdefault(match.group(2), set()).add(match.group(1))
+          for module, minimum in minimums.items():
+              if len(seen.get(module, ())) < minimum:
+                  raise SystemExit('REFUSED: mandatory suite did not execute: ' + module)
+          # Additional critical failure-mode checks may not be substituted with
+          # arbitrary passing methods within the required module.
+          critical = {
+              'test_check_junit_coverage': 'test_both_classes_have_executed',
+              'test_junit_class_identity': 'test_exact_fully_qualified_classes_preserve_receipt_schema',
+              'test_surefire_structural_identity': 'test_missing_method_name_is_not_executed',
+              'test_surefire_suite_hierarchy': 'test_hidden_suite_inside_properties_cannot_forge_both_classes',
+              'test_surefire_wrapper_custody': 'test_internal_dtd_entity_cannot_forge_executed_required_tests',
+          }
+          for module, method in critical.items():
+              if method not in seen.get(module, ()):
+                  raise SystemExit('REFUSED: missing critical test ' + module + '.' + method)
+          # The source receipt must include every mandatory test owner, not merely
+          # some tracked Python file. Each digest is consumed by the machine receipt.
+          checksums = {}
+          for line in checksums_path.read_text(encoding='utf-8').splitlines():
+              if '  ' not in line:
+                  raise SystemExit('REFUSED: malformed source SHA-256 receipt')
+              sha, path = line.split('  ', 1)
+              if not re.fullmatch('[0-9a-f]{64}', sha) or path in checksums:
+                  raise SystemExit('REFUSED: invalid/duplicate source digest')
+              checksums[path] = sha
+          required = {'tools/release/check_junit_coverage.py'} | {
+              'tools/release/' + module + '.py' for module in minimums
+          }
+          if not required <= checksums.keys():
+              raise SystemExit('REFUSED: missing tracked mandatory source: '
+                               + ', '.join(sorted(required - checksums.keys())))
+          for name in sorted(required):
+              source = pathlib.Path(name)
+              if source.is_symlink() or not source.is_file():
+                  raise SystemExit('REFUSED: required test source is not a regular file: ' + name)
+          # Every tracked test module must have executed, not only the five
+          # gate-specific suites. This preserves the rest of SWT release tests.
+          tracked_modules = {pathlib.Path(path).stem for path in checksums
+                             if path.startswith('tools/release/test_')
+                             and path.endswith('.py')}
+          for module in sorted(tracked_modules):
+              if not seen.get(module):
+                  raise SystemExit('REFUSED: tracked release test suite did not run: ' + module)
+          receipt = {
+              'schema': 'SWT_RELEASE_SOURCE_TEST_EXECUTION_V2',
+              'status': 'PASS',
+              'executed': executed,
+              'required_suites': {name: len(seen[name]) for name in sorted(minimums)},
+              'all_tracked_suites': {name: len(seen[name]) for name in sorted(tracked_modules)},
+              'mandatory_source_sha256': {name: checksums[name] for name in sorted(required)},
+          }
+          receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+          print('SWT_RELEASE_SOURCE_TESTS_PASS tests=' + str(executed))
           PYTHON
       - name: Inspect real source naming and documentation anchors
         run: python3 tools/release/readiness.py --root . --json-out "$RUNNER_TEMP/swt-release-surface.json"
@@ -141,6 +221,7 @@ jobs:
             ${{ runner.temp }}/SOURCE_TREE
             ${{ runner.temp }}/SWT_RELEASE_UNIT_TESTS.log
             ${{ runner.temp }}/SWT_RELEASE_TEST_SOURCE_SHA256
+            ${{ runner.temp }}/SWT_RELEASE_TEST_EXECUTION.json
           if-no-files-found: warn
           retention-days: 90
       - name: Publish scope clarification
