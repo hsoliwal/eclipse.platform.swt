@@ -2208,10 +2208,12 @@ void refreshPageRows (int start, int end) {
 			}
 		}
 	}
-	for (int i = start; i <= end; i++) {
-		TableItem item = virtualItems.get (i);
-		if (item != null && item != currentItem && !item.isDisposed ()) item.setCachedState (false);
-	}
+	// The owner already stores materialized indices in sorted primitive lanes.
+	// Invalidate only resident facades in the refreshed logical interval;
+	// walking every unmaterialized index would defeat the bounded viewport.
+	virtualItems.forEachIndexedRange (start, end + 1, (index, item) -> {
+		if (item != currentItem && !item.isDisposed ()) item.setCachedState (false);
+	});
 	if (currentItem == null) GTK.gtk_widget_queue_draw (handle);
 }
 
