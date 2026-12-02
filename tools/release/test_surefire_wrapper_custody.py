@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
+import os
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -295,6 +298,85 @@ class SurefireWrapperCustodyTest(unittest.TestCase):
         xml = ('<testsuite tests="2"><!-- <!DOCTYPE fake [not a DTD]> -->'
                + self.cases() + '</testsuite>')
         result = self.check(xml)
+        self.assertTrue(result['passed'])
+        self.assertEqual([], result['parse_errors'])
+
+
+    def test_report_deleted_after_discovery_emits_refusal_receipt(self):
+        report = self.reports / 'TEST-race.xml'
+        report.write_text(self.document('tests="2"'), encoding='utf-8')
+        # Simulate a file removed between enumeration and parser access.
+        with patch.object(checker.ET, 'parse', side_effect=FileNotFoundError(
+                2, 'report removed after glob')):
+            result = checker.audit(self.reports)
+        self.assertFalse(result['passed'])
+        self.assertEqual(0, result['all_junit_testcases']['passed'])
+        self.assertTrue(any('report removed after glob' in e
+                            for e in result['parse_errors']))
+
+    def test_permission_denied_after_discovery_emits_refusal_receipt(self):
+        report = self.reports / 'TEST-race.xml'
+        report.write_text(self.document('tests="2"'), encoding='utf-8')
+        with patch.object(checker.ET, 'parse', side_effect=PermissionError(
+                13, 'read denied after glob')):
+            result = checker.audit(self.reports)
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('read denied after glob' in e
+                            for e in result['parse_errors']))
+
+    @unittest.skipUnless(hasattr(os, 'O_NOFOLLOW'), 'requires OS O_NOFOLLOW')
+    def test_report_swapped_to_symlink_after_symlink_guard_refuses(self):
+        report = self.reports / 'TEST-race.xml'
+        report.write_text('<testsuite/>', encoding='utf-8')
+        outside = self.root / 'unrelated-external-report.xml'
+        outside.write_text(self.document('tests="2"'), encoding='utf-8')
+        original_check = Path.is_file
+        swapped = [False]
+
+        def replace_after_guard(path):
+            regular = original_check(path)
+            if path == report and regular and not swapped[0]:
+                report.unlink()
+                report.symlink_to(outside)
+                swapped[0] = True
+            return regular
+
+        with patch.object(Path, 'is_file', replace_after_guard):
+            result = checker.audit(self.reports)
+        self.assertTrue(swapped[0])
+        self.assertFalse(result['passed'])
+        self.assertEqual(0, result['all_junit_testcases']['passed'])
+        self.assertTrue(any('TEST-race.xml' in e for e in result['parse_errors']))
+
+    @unittest.skipUnless(hasattr(os, 'O_NONBLOCK') and hasattr(os, 'mkfifo'),
+                         'requires OS FIFO nonblocking open')
+    def test_file_swapped_to_fifo_does_not_block_or_pass(self):
+        # The preimage parser would block on an unexpected FIFO. Ensure RED
+        # fails before triggering that unsafe legacy behavior.
+        self.assertIn('O_NONBLOCK', inspect.getsource(checker.audit),
+                      'missing nonblocking descriptor-open guard')
+        report = self.reports / 'TEST-race.xml'
+        report.write_text('<testsuite/>', encoding='utf-8')
+        original_check = Path.is_file
+        swapped = [False]
+
+        def replace_after_guard(path):
+            regular = original_check(path)
+            if path == report and regular and not swapped[0]:
+                report.unlink()
+                os.mkfifo(report)
+                swapped[0] = True
+            return regular
+
+        with patch.object(Path, 'is_file', replace_after_guard):
+            result = checker.audit(self.reports)
+        self.assertTrue(swapped[0])
+        self.assertFalse(result['passed'])
+        self.assertEqual(0, result['all_junit_testcases']['passed'])
+        self.assertTrue(any('nonregular' in e for e in result['parse_errors']))
+
+    def test_valid_report_still_passes_after_descriptor_open(self):
+        result = self.check(self.document('tests="2" failures="0"'))
         self.assertTrue(result['passed'])
         self.assertEqual([], result['parse_errors'])
 

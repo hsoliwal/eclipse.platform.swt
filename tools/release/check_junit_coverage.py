@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -53,8 +55,20 @@ def audit(reports_root: Path) -> dict:
             errors.append(f"{file.name}: symlinked or nonregular Surefire report")
             continue
         try:
-            root = ET.parse(file, parser=ET.XMLParser(target=DtdRejectingTreeBuilder())).getroot()
-        except ET.ParseError as error:
+            # Open the report itself without following a swapped symlink.
+            # Nonblocking open prevents a regular file -> FIFO race hanging CI.
+            flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            descriptor = os.open(file, flags)
+            with os.fdopen(descriptor, "rb") as report:
+                if not stat.S_ISREG(os.fstat(report.fileno()).st_mode):
+                    errors.append(f"{file.name}: nonregular Surefire report at open")
+                    continue
+                root = ET.parse(report, parser=ET.XMLParser(
+                    target=DtdRejectingTreeBuilder())).getroot()
+        except (ET.ParseError, OSError) as error:
+            # A report deleted, replaced, or denied after glob discovery is
+            # an evidence refusal, not an uncaught exception without JSON.
             errors.append(f"{file.name}: {error}")
             continue
         # Testcase elements must belong to the actual Surefire root/suite tree.
