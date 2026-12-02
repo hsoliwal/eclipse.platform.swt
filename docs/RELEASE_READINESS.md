@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: EPL-2.0 -->
 # SWT fork release preparation: naming, documentation and coverage
 
-Status: **preparation / no release or binary compatibility claim** (2026-11-15).
+Status: **preparation / no release or binary compatibility claim** (2026-12-02).
 
 ## Product naming and public contracts
 
@@ -296,9 +296,9 @@ records and artifacts for the final source before clearing this gate.
 
 ## Earlier release-preparation PRs (2026-11-07)
 
-This PR is the **source/report-intake foundation**, not a release bundle.
-Review and integrate the other candidate work additively instead of
-replacing or double-registering existing tests:
+These earlier PRs document the source/report-intake foundation. Their recorded
+heads and counts are historical; use the current suite graph and current
+execution reports for release decisions:
 
 - [#322](https://github.com/hsoliwal/eclipse.platform.swt/pull/322):
   default-suite omission inventory, Java 21 headless checks, and
@@ -306,8 +306,8 @@ replacing or double-registering existing tests:
   includes test-like classes outside the default `AllTests` graph.
 - [#323](https://github.com/hsoliwal/eclipse.platform.swt/pull/323):
   Windows/macOS-only candidate packaging, archive checks and explicit
-  refusal of entirely skipped JUnit backends; this is stacked on #321.
-  Reconcile overlapping `tools/release/readiness.py` updates before merge.
+  refusal of entirely skipped JUnit backends; the original stack was based on
+  #321.
 - [#324](https://github.com/hsoliwal/eclipse.platform.swt/pull/324):
   the 26 ordinary M3 test classes (219 methods at frozen head
   `494247dc23f4115abf5a3bb358c5f6eeb8831d21`; a source inventory),
@@ -317,31 +317,43 @@ replacing or double-registering existing tests:
   covered branches, only for ten named source files at baseline
   `62460082d7caa06b21c49da99abbab53f73b3ffc`.
 
-The **87.24% branch result is below the 90% release minimum**.
+That historical **87.24% branch result is below the 90% release minimum**.
 It cannot qualify all changed atoms, the current composite PR head, or
 native GUI backends. Do not promote a source-only proof, a packaging job
 with `-DskipTests=true`, or a historical report to `PASS`.
-After these PRs converge, regenerate a single coverage inventory and
-source-pinned evidence pack from the final source tree and report all
+Regenerate the coverage inventory and source-pinned evidence from the final
+source tree and report all
 missed branches, exclusions, skipped tests, JNI/lifecycle and platform
 gates explicitly.
 
-## Proposed RowExtents coverage supplement
+## Current focused contract scope
 
-The unapplied release supplement preserves all existing tests and adds four
-deterministic `VirtualRowExtentsTests` methods for SMART and AUTO alignment, exact
-anchoring boundaries and sparse maximum row counts with long offsets. Its reviewed
-inventory is 26 ordinary classes / 223 methods and, with the seven existing
-differential classes and retention class, 34 classes / 240 methods. These are
-proposed source counts; executed JUnit results require their separate reports. The exact-report contract
-requires 240 viewport passes or 239 original-mode passes plus the one existing
-RowMath skip; all 11 recorded-oracle methods remain required in both modes.
+The former RowExtents supplement is already present in
+`VirtualRowExtentsTests`: SMART and AUTO alignment, exact anchoring boundaries
+and sparse maximum row counts with long offsets. The current class also tests
+asymmetric cache windows, saturated endpoints and insert-overflow atomicity.
+It lives in the SWT bundle's `Eclipse SWT Tests/win32` folder and tests a
+package-private common owner without a native `Display`.
 
-Any focused Java17 JUnit and JaCoCo reports must bind the exact leaf source,
-test and classfile hashes; they do not qualify the default suite or native
-backends. An independent model harness is not a JUnit/provider substitute.
-Preserve the original 77-test receipt and its identities; qualify the final
-combined source through Java21/25, provider, instrumentation and native gates.
+The [test instructions](../tests/org.eclipse.swt.tests/Readme.md) identify the
+eight main-bundle headless contract classes by their current SWT owner names.
+The existing `ItemRange` regression retains the repaired duplicate
+`Integer.MAX_VALUE` adjacency contract; it is not an outstanding source repair.
+Prefix selection, patch replay and filter value-list queries have separate
+behavior assertions. Their source presence establishes no pass count.
+
+Run the actual JUnit provider with the exact current source and classfiles,
+and retain its XML together with raw JaCoCo counters. Preserve the complete
+declared production-source denominator, including throwing and unreachable
+branches; do not raise percentages manually. Headless results do not exercise
+the native asynchronous filter lifecycle, the Table/Tree integration, every
+test selected by `AllTests`, or another platform/JDK leg.
+
+Historical reports retain their original source and test identities. Current
+qualification evidence and canonical recipe tests belong in the companion
+Synexia repository; product-facing changes remain in SWT's native layout.
+The final combined source still requires Java 21/25, provider, instrumentation
+and native qualification.
 
 ## Still required before a tag
 

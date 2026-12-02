@@ -59,17 +59,19 @@ JUnit execution remain different receipts.
 
 The additional [suite audit](../tools/release/audit_suite_inventory.py)
 walks `AllTests` and its nested `@SelectClasses` suites, without treating
-commented-out class names as execution. At the **2026-11-15 exact-source review** of SWT master
-`9854166eda0a597d37849704de07c47a1e4a9dc8`, the main JUnit
-directory contains **323** candidate `Test_*.java` or `*Test.java`
-classes, and **all 323 are reachable** through six nested suite
-definitions rooted at `AllTests`. There are **zero** unresolved source
-references or unreferenced candidates in that bounded source scan.
-The previously recorded seven differential tests are already selected
-by `AllM3DifferentialTests` through `AllNonBrowserTests`. The
+commented-out class names as execution. It inventories `Test_*.java` and
+`*Test.java` classes in the main JUnit directory and reports the exact source
+set, reachable candidates, missing suite references and unreferenced classes.
+Run it on the candidate being reviewed; counts from an older checkout do not
+describe later tests. Platform-specific bundles and the SWT bundle's own test
+folders are outside this scan.
+
+The differential contracts are selected by `AllM3DifferentialTests` through
+`AllNonBrowserTests`. The
 [reviewed baseline](../tools/release/unreferenced-suite-baseline.txt)
-now preserves their names as historical comments; it contains zero active
-waivers.
+preserves former omissions as historical comments and contains zero active
+waivers. Maintain the existing suite graph rather than registering those tests
+again.
 
 `--strict` rejects newly unreferenced classes, missing suite members,
 deleted baseline sources or obsolete active baseline entries.
@@ -86,28 +88,30 @@ python3 tools/release/audit_suite_inventory.py --root . --strict \
 python3 tools/release/audit_suite_inventory.py --root . --strict --release
 ```
 
-These tests intentionally cover only the **M3 sparse-state release slice**.
-They do not establish all-widget statement/branch coverage, JNI/native
-memory safety, or correctness of every viewport implementation. The
-suite inventory now confirms static registration of all 323 candidate
-test classes, and the JUnit XML consumer reports observed testcase counts,
-failed and skipped class names for each platform. **Proving the seven
-recorded differentials against independent official-SWT reference runs,
-exact-source receipts and instrumented line/branch coverage remains
-necessary for release.** No coverage percentage is inferred from filenames.
+The focused contract tests cover a bounded **M3 sparse-state release slice**.
+They do not establish all-widget statement/branch coverage, JNI/native memory
+safety, or correctness of every viewport implementation. The suite audit
+checks static registration, and the JUnit XML consumer reports observed
+testcase counts, failed and skipped class names for each platform. **Proving
+the recording-dependent differentials against independent official-SWT
+reference runs and collecting exact-source instrumented line/branch coverage
+remain necessary for release.** No coverage percentage is inferred from
+filenames.
 
 ### Registered differential/oracle tests still requiring executed evidence
 
-The seven formerly unreferenced classes are now **source-reachable**, but
-not independently proven PASS. Most compare stock SWT recording against
-fork behavior with the same platform, seed and script; the sort/filter
+The nine classes selected by `AllM3DifferentialTests` are **source-reachable**;
+that registration does not establish PASS. Eight compare stock SWT recordings
+against fork behavior with the same platform, seed and script; the sort/filter
 test uses a deterministic in-process Java oracle. Capture the following:
 
 | Source-reachable class | Reference contract and required evidence |
 | --- | --- |
 | `Test_org_eclipse_swt_widgets_BatchScopeDifferential` | Official unbatched Table/List/Tree edits vs M3 grouped updates, identical public state |
 | `Test_org_eclipse_swt_widgets_RowDiffDifferential` | Official item rebuild vs M3 diff/splice, identical items and selection |
+| `Test_org_eclipse_swt_widgets_PrefetchDifferential` | Official plain/virtual widget public state after shared operations; internal prefetch-window checks remain separate |
 | `Test_org_eclipse_swt_internal_ProxyModelDifferential` | Official virtual Table `SetData` model vs M3 proxy filtered/sorted rows |
+| `Test_org_eclipse_swt_widgets_ResidencyDifferential` | Official public Table/List visible rows and counts; internal residency/materialization checks remain separate |
 | `Test_org_eclipse_swt_widgets_RowMathDifferential` | Official public Tree preorder vs M3 row/subtree/scroll mathematics |
 | `Test_org_eclipse_swt_widgets_ScrollBarModelDifferential` | Official scrollbar getters vs M3 scrollbar state lanes |
 | `Test_org_eclipse_swt_widgets_ScrollMementoDifferential` | Official top-index remapping vs M3 save/remap/restore |
