@@ -579,8 +579,17 @@ public void test_virtualGtkPageRefreshInvalidatesOnlyResidentFacadeIndices() thr
 	assertEquals(initialResidents, materializedCount.invoke(storage));
 	assertSame(early, virtualTable.getItem(17));
 	assertSame(late, virtualTable.getItem(1_990_000));
-	assertTrue(attachedGtkTableRows(virtualTable) < 128,
-			"native rows must remain bounded at two million logical rows");
+	/* Once mapped, GTK must own a positive number of native rows, but
+	 * never one native object for every logical row. A hidden table's empty
+	 * tree model would otherwise make the previous bound trivially true. */
+	shell.setSize(420, 280);
+	shell.open();
+	SwtTestUtil.processEvents();
+	int nativeRows = attachedGtkTableRows(virtualTable);
+	assertTrue(nativeRows > 0 && nativeRows < 128,
+			"mapped native TreeView must retain only a bounded row window, got " + nativeRows);
+	assertEquals(2_000_000, virtualTable.getItemCount(),
+			"native viewport residency must not change the logical Table extent");
 }
 
 @Test
