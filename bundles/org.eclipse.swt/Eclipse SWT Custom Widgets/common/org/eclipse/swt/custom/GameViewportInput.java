@@ -51,6 +51,11 @@ public final class GameViewportInput {
     public boolean sdlFinger(long nanoTime,int action,long id,float normalizedX,float normalizedY) {
         return bridge.sdlFinger(nanoTime,action,id,normalizedX,normalizedY);
     }
+    /** SDL3 contact identity includes a touch device ID plus a finger ID. */
+    public boolean sdlFinger(long nanoTime, int action, long touchDeviceId,
+            long fingerId, float normalizedX, float normalizedY) {
+        return bridge.sdlFinger(nanoTime, action, touchDeviceId, fingerId, normalizedX, normalizedY);
+    }
     public boolean moveFrame(long nanoTime,long[] ids,float[] pixelX,float[] pixelY,int count) {
         return bridge.motionFrame(nanoTime,ids,pixelX,pixelY,count);
     }

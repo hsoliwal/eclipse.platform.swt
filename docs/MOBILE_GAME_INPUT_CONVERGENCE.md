@@ -59,3 +59,25 @@ the SWT Display. It does not install SWT TouchListeners automatically.
 
 The targeted GitHub Java 21 workflow compiles this facade and executes a
 second standalone smoke test. No game framework/runtime is required.
+
+## SDL3 tuple-identity and outside-window fix (2026-12-02)
+
+SDL3's actual event identifier is the pair (touchID, fingerID), and its
+normalized x/y fields are explicitly **not clamped** to [0,1]; letterboxed
+and out-of-window motion may legitimately report negative or >1 values.
+The original finger-only API retains its raw ID behavior so existing
+motionFrame users are unaffected. The new sdlFinger(...) overload carries
+the full touch-device/finger tuple through a bounded 16-slot internal
+namespace and does not alias libGDX's positive pointer indices. A stale
+release leaves its slot allocated; cancellation clears all slots, without
+inventing a release/fling. Out-of-window coordinates still obey the
+underlying finite ±1,048,576 physical-pixel guard.
+
+The public SWT custom facade exposes the same additive overload to
+Nebula. Two independent Java 21 regression mains cover duplicate finger
+numbers on separate devices, negative and >1 normalized coordinates,
+reentrant-safe release ordering, stale time rejection, cancellation and
+the public facade. Tests use only original Java classes and do not load
+the SDL3 library. Native SDL3, window/surface/DPI and Android/iOS runtime
+integration remain separate qualifications. Upstream contract:
+https://wiki.libsdl.org/SDL3/SDL_TouchFingerEvent

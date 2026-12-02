@@ -5,6 +5,7 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/**'
       - 'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java'
       - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportSDL3FacadeProof.java'
       - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/**'
       - '.github/workflows/mobile-game-pointer-java.yml'
   push:
@@ -13,6 +14,7 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/**'
       - 'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java'
       - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportSDL3FacadeProof.java'
       - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/**'
       - '.github/workflows/mobile-game-pointer-java.yml'
 jobs:
@@ -35,6 +37,10 @@ jobs:
             'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/GameFrameworkPointerBridge.java' \
             'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java' \
             'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/GamePointerGesturesProof.java' \
-            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportSDL3FacadeProof.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/SDL3ScopedTouchProof.java'
           java -cp "$out" org.eclipse.swt.internal.viewport.GamePointerGesturesProof
           java -cp "$out" org.eclipse.swt.custom.GameViewportInputProof
+          java -cp "$out" org.eclipse.swt.internal.viewport.SDL3ScopedTouchProof
+          java -cp "$out" org.eclipse.swt.custom.GameViewportSDL3FacadeProof
