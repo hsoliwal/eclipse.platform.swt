@@ -533,6 +533,57 @@ public void test_virtualGtkClearKeepsDataInvalidated() throws Exception {
 }
 
 @Test
+public void test_virtualGtkPageRefreshInvalidatesOnlyResidentFacadeIndices() throws Exception {
+	if (!isGtk3()) return;
+	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.V_SCROLL, "true");
+	requireBoundedGtkView(virtualTable);
+	virtualTable.setBounds(0, 0, 360, 220);
+	/* A real TableColumn avoids unrelated default-column width measurement.
+	 * This test isolates the sparse cached-state invalidation lane. */
+	TableColumn column = new TableColumn(virtualTable, SWT.LEFT);
+	column.setWidth(120);
+	virtualTable.setItemCount(2_000_000);
+	TableItem early = virtualTable.getItem(17);
+	TableItem middle = virtualTable.getItem(500_000);
+	TableItem late = virtualTable.getItem(1_990_000);
+	early.setText("early");
+	middle.setText("middle");
+	late.setText("late");
+	Method cached = TableItem.class.getDeclaredMethod("isCachedState");
+	cached.setAccessible(true);
+	assertTrue((Boolean) cached.invoke(early));
+	assertTrue((Boolean) cached.invoke(middle));
+	assertTrue((Boolean) cached.invoke(late));
+	Field storageField = Table.class.getDeclaredField("virtualItems");
+	storageField.setAccessible(true);
+	Object storage = storageField.get(virtualTable);
+	Method materializedCount = storage.getClass().getDeclaredMethod("size");
+	materializedCount.setAccessible(true);
+	int initialResidents = (Integer) materializedCount.invoke(storage);
+	Method refresh = Table.class.getDeclaredMethod("refreshPageRows", int.class, int.class);
+	refresh.setAccessible(true);
+
+	refresh.invoke(virtualTable, 499_999, 500_001);
+	assertTrue((Boolean) cached.invoke(early), "earlier unrelated facade must remain cached");
+	assertFalse((Boolean) cached.invoke(middle), "in-range facade must be invalidated");
+	assertTrue((Boolean) cached.invoke(late), "later unrelated facade must remain cached");
+	assertEquals(initialResidents, materializedCount.invoke(storage),
+			"page refresh must not materialize missing rows");
+	assertSame(middle, virtualTable.getItem(500_000), "stable middle facade");
+
+	/* A huge logical interval must still only touch resident objects, and
+	 * the native Table remains the one authoritative owner of the facades. */
+	refresh.invoke(virtualTable, 0, 1_999_999);
+	assertFalse((Boolean) cached.invoke(early));
+	assertFalse((Boolean) cached.invoke(late));
+	assertEquals(initialResidents, materializedCount.invoke(storage));
+	assertSame(early, virtualTable.getItem(17));
+	assertSame(late, virtualTable.getItem(1_990_000));
+	assertTrue(attachedGtkTableRows(virtualTable) < 128,
+			"native rows must remain bounded at two million logical rows");
+}
+
+@Test
 public void test_virtualGtkBoundedTableSizingDoesNotPopulateColdLogicalRows() throws Exception {
 	if (!isGtk3()) return;
 	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.V_SCROLL, "true");
