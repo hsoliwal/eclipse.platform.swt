@@ -3,12 +3,16 @@ on:
   pull_request:
     paths:
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/**'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
       - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/**'
       - '.github/workflows/mobile-game-pointer-java.yml'
   push:
     branches: [master]
     paths:
       - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/**'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
       - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/**'
       - '.github/workflows/mobile-game-pointer-java.yml'
 jobs:
@@ -29,5 +33,8 @@ jobs:
           javac --release 21 -Xlint:all -Werror -d "$out" \
             'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/GamePointerGestures.java' \
             'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/GameFrameworkPointerBridge.java' \
-            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/GamePointerGesturesProof.java'
+            'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/GamePointerGesturesProof.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
           java -cp "$out" org.eclipse.swt.internal.viewport.GamePointerGesturesProof
+          java -cp "$out" org.eclipse.swt.custom.GameViewportInputProof

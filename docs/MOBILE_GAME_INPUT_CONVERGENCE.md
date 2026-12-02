@@ -45,3 +45,17 @@ text/IME/accessibility and native framerate tests remain NOT_RUN.
 
 Source provenance: concepts only, no copied third-party engine implementations.
 Retain upstream copyright/license notices if adding future donor source.
+
+## Exported SWT/Nebula facade
+
+The existing exported org.eclipse.swt.custom package now also contains
+`GameViewportInput`. Its Listener exposes only primitive pan/transform/release
+callbacks and no internal viewport types. Both SWT custom widgets and Nebula
+widgets can construct it without importing org.eclipse.swt.internal.viewport
+(which is an implementation detail and may not be an exported OSGi package).
+One facade can be attached per viewport/control and must be disposed by
+dropping the owner reference and cancelling the active gesture before closing
+the SWT Display. It does not install SWT TouchListeners automatically.
+
+The targeted GitHub Java 21 workflow compiles this facade and executes a
+second standalone smoke test. No game framework/runtime is required.
