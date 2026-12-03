@@ -126,6 +126,12 @@ public class Tree extends Composite {
 	boolean firstCompute = true;
 	boolean modelChanged;
 	boolean expandAll;
+	/** Bumped on every row insertion or removal to invalidate cached child counts */
+	int structureModCount;
+	private int cachedRootCount = -1;
+	private int cachedRootCountStamp = -1;
+	/* Child counts of the items of a non-VIRTUAL tree, in parent-owned lanes indexed by the item id (TreeItem.virtualId) */
+	private int [] cachedChildCounts, cachedChildCountStamps;
 	int drawState, drawFlags;
 	GdkRGBA background, foreground, drawForegroundRGBA;
 	/** The owner of the widget is responsible for drawing */
@@ -441,7 +447,7 @@ void bindVirtualTopology (int id, long parentIter, int childIndex) {
 
 int virtualChildCount (long parentIter) {
     if (virtualTopology == null) {
-        return GTK.gtk_tree_model_iter_n_children(modelHandle, parentIter);
+        return parentIter == 0 ? cachedRootChildCount () : GTK.gtk_tree_model_iter_n_children(modelHandle, parentIter);
     }
 	int parentId = virtualParentId (parentIter);
     if (virtualTopology.childCountKnown(parentId)) {
@@ -457,7 +463,50 @@ int virtualChildCount (TreeItem parentItem) {
 		int parentId = virtualItemId (parentItem);
 		if (virtualTopology.childCountKnown (parentId)) return virtualTopology.childCount (parentId);
 	}
+	if (virtualTopology == null && parentItem != null) {
+		return cachedChildCount (parentItem);
+	}
 	return virtualChildCount (parentItem == null ? 0 : parentItem.handle);
+}
+
+/*
+ * Child counts of a non-VIRTUAL tree; a VIRTUAL tree keeps its logical counts in virtualTopology and never comes
+ * here. The root count is kept in two ints and the count of each item in parent-owned lanes indexed by the item
+ * id. An entry is valid while its stamp equals structureModCount: structureChanged () runs right before every
+ * native row insertion or removal and when the model is replaced, so a GTK callback during the change already
+ * reads the store again. The clear in removeAll () removes the rows one by one: nothing is cached while it runs.
+ */
+int cachedRootChildCount () {
+    if (clearingModel) {
+        return GTK.gtk_tree_model_iter_n_children (modelHandle, 0);
+    }
+    if (cachedRootCountStamp == structureModCount) {
+        return cachedRootCount;
+    }
+	cachedRootCount = GTK.gtk_tree_model_iter_n_children (modelHandle, 0);
+	cachedRootCountStamp = structureModCount;
+	return cachedRootCount;
+}
+
+int cachedChildCount (TreeItem item) {
+	int id = item.virtualId;
+    if (clearingModel || id < 0) {
+        return GTK.gtk_tree_model_iter_n_children (modelHandle, item.handle);
+    }
+    if (cachedChildCountStamps != null && id < cachedChildCountStamps.length && cachedChildCountStamps [id] == structureModCount) {
+        return cachedChildCounts [id];
+    }
+	int count = GTK.gtk_tree_model_iter_n_children (modelHandle, item.handle);
+	if (cachedChildCountStamps == null || id >= cachedChildCountStamps.length) {
+		int length = Math.max (id + 1, items != null ? items.length : 0);
+		int known = cachedChildCountStamps == null ? 0 : cachedChildCountStamps.length;
+		cachedChildCounts = cachedChildCounts == null ? new int [length] : Arrays.copyOf (cachedChildCounts, length);
+		cachedChildCountStamps = cachedChildCountStamps == null ? new int [length] : Arrays.copyOf (cachedChildCountStamps, length);
+		Arrays.fill (cachedChildCountStamps, known, length, -1);
+	}
+	cachedChildCounts [id] = count;
+	cachedChildCountStamps [id] = structureModCount;
+	return count;
 }
 
 long virtualVisibleRowCount () {
@@ -569,6 +618,7 @@ void ensureVirtualNativeChildren (long parentIter, int requiredExclusive) {
 			GTK.gtk_tree_model_iter_nth_child (modelHandle, anchor, parentIter, resident - 1);
 		}
 		for (int i = resident; i < target; i++) {
+			structureChanged ();
 			GTK.gtk_tree_store_insert_after (modelHandle, iter, parentIter, anchor);
 			GTK.gtk_tree_store_set (modelHandle, iter, ID_COLUMN, -1, -1);
 		}
@@ -700,6 +750,7 @@ void compactCollapsedVirtualChildren (TreeItem item) {
                 }
 				virtualTopology.forgetSubtree (id);
 			}
+			structureChanged ();
 			GTK.gtk_tree_store_remove (modelHandle, iter);
 		}
 	} finally {
@@ -2592,6 +2643,7 @@ void applyPageExpanders () {
 			long parentIter = parent == null ? 0 : parent.handle;
 			if (!GTK.gtk_tree_model_iter_nth_child (modelHandle, iter, parentIter, pageExpanderIndices [i])) continue;
 			if (pageRowId (iter) != -1 || GTK.gtk_tree_model_iter_children (modelHandle, child, iter)) continue;
+			structureChanged ();
 			GTK.gtk_tree_store_insert_after (modelHandle, child, iter, 0);
 			GTK.gtk_tree_store_set (modelHandle, child, ID_COLUMN, -1, -1);
 		}
@@ -3275,6 +3327,7 @@ void copyModel (long oldModel, int oldStart, long newModel, int newStart, long o
             if (newIterator == 0) {
                 error(SWT.ERROR_NO_HANDLES);
             }
+			structureChanged ();
 			GTK.gtk_tree_store_append (newModel, newIterator, newParent);
 			GTK.gtk_tree_model_get (oldModel, iter, ID_COLUMN, intBuffer, -1);
 			int index = intBuffer[0];
@@ -3314,6 +3367,7 @@ void copyModel (long oldModel, int oldStart, long newModel, int newStart, long o
 		for (int i = 0; i < oldItems.length; i++) {
 			long oldItem = oldItems [i];
 			if (oldItem != 0) {
+				structureChanged ();
 				GTK.gtk_tree_store_remove (oldModel, oldItem);
 				OS.g_free (oldItem);
 			}
@@ -3611,6 +3665,15 @@ void createItem (TreeColumn column, int index) {
 	updateHeaderCSS();
 }
 
+void structureChanged () {
+    if (++structureModCount < 0) {
+        /* never reuse a stamp: after a wrap-around every cached count is forgotten */
+        structureModCount = 0;
+        cachedRootCountStamp = -1;
+        cachedChildCounts = cachedChildCountStamps = null;
+    }
+}
+
 /**
  * The fastest way to insert many items is documented in {@link TreeItem#TreeItem(org.eclipse.swt.widgets.Tree,int,int)}
  * and {@link TreeItem#setItemCount}
@@ -3651,10 +3714,12 @@ void createItem (TreeItem item, long parentIter, int index) {
 	if (index == 0) {
 		item.handle = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
 		if (item.handle == 0) error (SWT.ERROR_NO_HANDLES);
+		structureChanged ();
 		GTK.gtk_tree_store_prepend (modelHandle, item.handle, parentIter);
 	} else if (index == -1) {
 		item.handle = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
 		if (item.handle == 0) error (SWT.ERROR_NO_HANDLES);
+		structureChanged ();
 		GTK.gtk_tree_store_append (modelHandle, item.handle, parentIter);
 	} else {
 		int count = GTK.gtk_tree_model_iter_n_children (modelHandle, parentIter);
@@ -3662,14 +3727,20 @@ void createItem (TreeItem item, long parentIter, int index) {
 		item.handle = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
 		if (item.handle == 0) error (SWT.ERROR_NO_HANDLES);
 		if (index == count) {
+			structureChanged ();
 			GTK.gtk_tree_store_append (modelHandle, item.handle, parentIter);
 		} else {
+			structureChanged ();
 			GTK.gtk_tree_store_insert (modelHandle, item.handle, parentIter, index);
 		}
 	}
 
 	int id = getId (item.handle, false);
 	items [id] = item;
+	if (virtualTopology == null) {
+		/* the child count lane of a non-VIRTUAL item (cachedChildCount) is indexed by its id */
+		item.virtualId = id;
+	}
 	if (virtualTopology != null) {
 		item.virtualId = id;
 		virtualTopology.insertCoordinate (topologyParentId, logicalIndex, id);
@@ -4006,6 +4077,7 @@ void destroyItem (TreeItem item) {
 	}
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+	structureChanged ();
 	GTK.gtk_tree_store_remove (modelHandle, item.handle);
 	OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 	if (virtualTopology != null && topologyId >= 0) virtualTopology.releaseSubtree (topologyId);
@@ -4740,22 +4812,7 @@ public TreeItem getParentItem () {
 }
 
 long getPixbufRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-    if (list == 0) {
-        return 0;
-    }
-	long originalList = list;
-	long pixbufRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_PIXBUF (renderer)) {
-			pixbufRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return pixbufRenderer;
+	return CellRenderers.getPixbufRenderer (column);
 }
 
 /**
@@ -4946,22 +5003,7 @@ public int getSortDirection () {
 }
 
 long getTextRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-    if (list == 0) {
-        return 0;
-    }
-	long originalList = list;
-	long textRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_TEXT (renderer)) {
-			textRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return textRenderer;
+	return CellRenderers.getTextRenderer (column);
 }
 
 /**
@@ -6184,6 +6226,7 @@ void releaseChildren (boolean destroy) {
 		}
 		items = null;
 	}
+	cachedChildCounts = cachedChildCountStamps = null;
     if (virtualTopology != null) {
         virtualTopology.clear();
     }
@@ -6286,6 +6329,7 @@ void remove (long parentIter, int start, int end) {
 				item.dispose ();
 			} else {
 				OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+				structureChanged ();
 				GTK.gtk_tree_store_remove (modelHandle, iter);
 				OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 				placeholders++;
@@ -6381,6 +6425,7 @@ public void removeAll () {
 	 */
 	clearingModel = true;
 	try {
+		structureChanged ();
 		GTK.gtk_tree_store_clear (modelHandle);
 	} finally {
 		clearingModel = false;
@@ -6395,6 +6440,7 @@ public void removeAll () {
         }
 	}
 	items = new TreeItem[4];
+	cachedChildCounts = cachedChildCountStamps = null;
 	if (virtualTopology != null) {
 		virtualTopology.clear ();
 		virtualTopology.setChildCount (VirtualTreeTopology.ROOT, 0);
@@ -7411,6 +7457,7 @@ void setModel (long newModel) {
 	if (virtualViewModel != 0) display.removeWidget (virtualViewModel);
 	OS.g_object_unref (modelHandle);
 	modelHandle = newModel;
+	structureChanged ();
 	display.addWidget (modelHandle, this);
 	if (virtualViewModel != 0) display.addWidget (virtualViewModel, this);
 }
