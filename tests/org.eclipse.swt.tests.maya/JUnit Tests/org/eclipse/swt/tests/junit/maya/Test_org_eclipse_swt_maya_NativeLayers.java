@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.LayeredViewport;
 import org.eclipse.swt.custom.LayeredViewport.Layer;
+import org.eclipse.swt.custom.LayeredZOrder;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.ImageData;
@@ -426,5 +427,54 @@ public class Test_org_eclipse_swt_maya_NativeLayers {
 		pump(300);
 		assertNativePixelPresented(RED, 10, 10, "painted in the store, pinned in the same place");
 		assertNativePixelPresented(WHITE, 20, 10);
+	}
+
+	@Test
+	public void batchedNativeZTransactionKeepsPinnedRibbonAndTooltipPixels() {
+		// A real native-image ribbon and tooltip share an overlapping screen pixel.
+		// This extends the existing strict grey-frame oracle, not a mock compositor.
+		Layer body = viewport.addImageLayer("body red", red, 20, 20);
+		Layer ribbon = viewport.addImageLayer("pinned ribbon blue", blue, 20, 20);
+		Layer tooltip = viewport.addImageLayer("fixed tooltip red", red, 20, 20);
+		ribbon.setPinned(SWT.VERTICAL);
+		tooltip.setPinned(SWT.HORIZONTAL | SWT.VERTICAL);
+		long bodyId = body.getId(), ribbonId = ribbon.getId(), tooltipId = tooltip.getId();
+		shell.open();
+		pump(250);
+		assertTrue(body.setNative(true), "body must be a native visual");
+		assertTrue(ribbon.setNative(true), "ribbon must be a native visual");
+		assertTrue(tooltip.setNative(true), "tooltip must be a native visual");
+		pump(300);
+		assertNativePixelPresented(RED, 25, 25, "initial tooltip covers ribbon");
+		paints = 0;
+
+		assertEquals(1, LayeredZOrder.reorder(viewport, tooltip, body, ribbon),
+				"one visual moves; the LIS stays in place");
+		assertEquals(0, LayeredZOrder.reorder(viewport, tooltip, body, ribbon),
+				"unchanged complete order needs no native frame");
+		pump(300);
+		assertNativePixelPresented(BLUE, 25, 25, "pinned native ribbon is now topmost");
+		assertEquals(0, paints, "native Z-only changes must not repaint Canvas");
+
+		assertEquals(1, LayeredZOrder.bringToFront(viewport, tooltip));
+		pump(300);
+		assertNativePixelPresented(RED, 25, 25, "tooltip is restored above native ribbon");
+		assertEquals(0, paints, "native reordering retains the backing store");
+		assertEquals(bodyId, body.getId());
+		assertEquals(ribbonId, ribbon.getId());
+		assertEquals(tooltipId, tooltip.getId());
+
+		viewport.setOrigin(10, 40);
+		pump(300);
+		assertNativePixelPresented(RED, 25, 25, "tooltip stays fixed through XY pan");
+		assertTrue(body.isNative() && ribbon.isNative() && tooltip.isNative(),
+				"pinning and pan preserve native image residency");
+		paints = 0;
+		assertEquals(1, LayeredZOrder.bringToFront(viewport, ribbon));
+		pump(300);
+		assertNativePixelPresented(BLUE, 25, 25,
+				"the native pinned ribbon is above the fixed tooltip after one reordered frame");
+		assertEquals(0, paints, "native reorder after pan must not request a Canvas paint");
+		assertEquals(ribbon, viewport.hitTest(25, 25), "logical hit Z matches native compositor");
 	}
 }
