@@ -93,5 +93,5 @@ jobs:
           name: win32-native-region-batch-java21-reports
           if-no-files-found: warn
           path: |
-          tests/org.eclipse.swt.tests.win32/target/surefire-reports/*.xml
-          tests/org.eclipse.swt.tests/target/surefire-reports/*.xml
+            tests/org.eclipse.swt.tests.win32/target/surefire-reports/*.xml
+            tests/org.eclipse.swt.tests/target/surefire-reports/*.xml
