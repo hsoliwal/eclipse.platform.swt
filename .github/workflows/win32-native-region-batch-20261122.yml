@@ -7,6 +7,7 @@ on:
       - 'bundles/org.eclipse.swt/Eclipse SWT PI/win32/**'
       - 'bundles/org.eclipse.swt/Eclipse SWT/win32/**'
       - 'tests/org.eclipse.swt.tests.win32/**'
+      - 'tests/org.eclipse.swt.tests/verify_win32_print_junit_reports.py'
       - '.github/workflows/win32-native-region-batch-20261122.yml'
   workflow_dispatch:
 
@@ -38,6 +39,9 @@ jobs:
         uses: stCarolas/setup-maven@12eb41b233df95d49b0c11fc1b5bc8312e5d4ce0 # v5.1
         with:
           maven-version: 3.9.16
+      - name: Verify original Win32 print-report admission gate locally
+        shell: bash
+        run: python tests/org.eclipse.swt.tests/verify_win32_print_junit_reports.py --self-test
       - name: Regenerate JNI glue and refuse stale generated changes
         shell: bash
         run: |
@@ -77,12 +81,17 @@ jobs:
           required = {'nativeUnionAndInvalidInput', 'viewportBatchPreservesDisjointRegion', 'malformedNativeRequestsAreAtomic'}
           if set(counts) != required or any(count != 1 for count in counts.values()):
               raise SystemExit('Exact Win32 native test identities required: '+str(counts))
-          print('Actual Win32 one-call update-region tests: 2/2 executed and passed')
+          print('Actual Win32 one-call update-region tests: 3/3 executed and passed')
           PY
+      - name: Admit original Win32 Composite border and WM_PRINT executions
+        shell: bash
+        run: python tests/org.eclipse.swt.tests/verify_win32_print_junit_reports.py
       - name: Retain raw Windows native JUnit reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win32-native-region-batch-java21-reports
           if-no-files-found: warn
-          path: tests/org.eclipse.swt.tests.win32/target/surefire-reports/*.xml
+          path: |
+          tests/org.eclipse.swt.tests.win32/target/surefire-reports/*.xml
+          tests/org.eclipse.swt.tests/target/surefire-reports/*.xml
