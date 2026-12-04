@@ -2170,6 +2170,7 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 			int bits = OS.GetWindowLong (hwnd, OS.GWL_STYLE);
 			long code = (bits & (OS.WS_HSCROLL | OS.WS_VSCROLL)) != 0
 					? callWindowProc (hwnd, OS.WM_NCPAINT, wParam, lParam) : 0;
+			if (isDisposed ()) return new LRESULT (code);
 			long hDC = OS.GetWindowDC (hwnd);
 			if (hDC != 0) {
 				try {
@@ -2177,8 +2178,10 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 				} finally {
 					OS.ReleaseDC (hwnd, hDC);
 				}
-				return new LRESULT (code);
 			}
+			/* An explicitly selected bevel owns the frame even when the
+			 * window DC was unavailable; do not fall through to the theme. */
+			return new LRESULT (code);
 		}
 	}
 	if ((state & CANVAS) != 0 || (hwnd == borderHandle && handle != borderHandle)) {
@@ -2189,20 +2192,23 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 			if ((bits2 & (OS.WS_HSCROLL | OS.WS_VSCROLL)) != 0) {
 				code = callWindowProc (hwnd, OS.WM_NCPAINT, wParam, lParam);
 			}
+			if (isDisposed ()) return new LRESULT (code);
 			long hDC = OS.GetWindowDC (hwnd);
 			if (hDC != 0) {
 				try {
 					RECT rect = new RECT ();
 					if (OS.GetWindowRect (hwnd, rect)) {
-						rect.right -= rect.left;
-						rect.bottom -= rect.top;
-						rect.left = rect.top = 0;
-						int border = getSystemMetrics (OS.SM_CXEDGE);
-						OS.ExcludeClipRect (hDC, border, border,
-								Math.max (border, rect.right - border),
-								Math.max (border, rect.bottom - border));
-						OS.DrawThemeBackground(display.hEditTheme(nativeZoom), hDC,
-								OS.EP_EDITTEXT, OS.ETS_NORMAL, rect, null);
+						int width = rect.right - rect.left;
+						int height = rect.bottom - rect.top;
+						int insetX = getSystemMetrics (OS.SM_CXEDGE);
+						int insetY = getSystemMetrics (OS.SM_CYEDGE);
+						if (excludeNativeFrameClientArea (hDC, width, height, insetX, insetY)) {
+							rect.left = rect.top = 0;
+							rect.right = width;
+							rect.bottom = height;
+							OS.DrawThemeBackground(display.hEditTheme(nativeZoom), hDC,
+									OS.EP_EDITTEXT, OS.ETS_NORMAL, rect, null);
+						}
 					}
 				} finally {
 					OS.ReleaseDC (hwnd, hDC);
