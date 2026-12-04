@@ -1140,8 +1140,13 @@ public void test_virtualGtkBoundedTableAsksOnlyVisibleRowsWhenTheFocusRowScrolls
 				.append(attachedGtkTableRows(virtualTable)).append('\n');
 		assertTrue(replaceAsked <= 2 && replaceItems <= 2,
 				"replacing the window with the focus row away asks GTK's cursor row only, not the attached window: " + report);
-		/* the paint that follows can reach overscan rows (see the pull request): it stays within the attached window */
-		assertTrue(asked <= window && items <= window, "a window change asks at most the attached window: " + report);
+		/* GTK may construct facades for its overscan and the stand-in cursor,
+		 * but SetData must only be sent for visible logical rows, plus at most
+		 * one cursor request and the partial row at each edge. Do not count
+		 * overscan as visible just because it is attached to the native model. */
+		assertTrue(asked <= visible + 4,
+				"the opt-in bounded viewport must not ask SetData for overscan rows: " + report);
+		assertTrue(items <= window, "resident facades stay inside the bounded native window: " + report);
 	}
 	assertArrayEquals(new int[] {5}, virtualTable.getSelectionIndices());
 	assertEquals("row 5", virtualTable.getItem(5).getText());

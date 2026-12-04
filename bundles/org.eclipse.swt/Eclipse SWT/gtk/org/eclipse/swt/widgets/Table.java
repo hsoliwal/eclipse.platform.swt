@@ -1855,11 +1855,15 @@ long virtualCellDataProc (long tree_column, long cell, long tree_model, long ite
 	C.memmove (index, pathIndices, 4);
 	if (usesBoundedVirtualView () && tree_model == virtualViewModel) index [0] += virtualViewStart;
 	/*
-	 * With a page source, only a row on screen is a paint request; a row measured elsewhere asks nothing. A bounded
-	 * view answers from its logical rows: GTK can draw a replaced window before it scrolled it to the logical top, and
-	 * a row measured through the whole logical model has a logical path.
+	 * The bounded native view attaches visible rows plus overscan. Only rows
+	 * intersecting the logical screen are SetData paint requests, whether or not
+	 * a VirtualPageSource is attached. GTK can draw a replaced window before
+	 * scrolling it to the logical top, so inspect the logical row, not the
+	 * freshly rebound native iter. Preserve the full-model path's behavior.
 	 */
-	boolean pageShown = pageSource == null || (usesBoundedVirtualView () ? virtualRowShown (index [0]) : pageRowShown (path));
+	boolean pageShown = usesBoundedVirtualView ()
+			? virtualRowShown (index [0])
+			: pageSource == null || pageRowShown (path);
 	GTK.gtk_tree_path_free (path);
 	if (index [0] < 0 || index [0] >= itemCount) return 0;
 	if (pageSource != null && answerPageCell (tree_column, cell, index [0], pageShown)) return 0;
