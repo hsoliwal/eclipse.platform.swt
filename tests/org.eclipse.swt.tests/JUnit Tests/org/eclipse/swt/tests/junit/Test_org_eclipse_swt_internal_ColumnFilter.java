@@ -161,6 +161,73 @@ public class Test_org_eclipse_swt_internal_ColumnFilter {
 	}
 
 	@Test
+	public void test_matchesExceptUsesTheRemainingCriteriaWithoutChangingTheView () {
+		/* Each row is one truth assignment for the global and three column criteria. */
+		CellText text = (row, column) -> switch (column) {
+			case 0 -> ((row & 1) != 0 ? "g" : "") + ((row & 2) != 0 ? "c" : "");
+			case 1 -> (row & 4) != 0 ? "yes" : "no";
+			default -> (row & 8) != 0 ? "yes" : "no";
+		};
+		ColumnFilter filter = new ColumnFilter (3, 16, text);
+		filter.setText (new int [] {0}, "g", TextMatch.CONTAINS);
+		filter.setText (0, "c", TextMatch.CONTAINS);
+		filter.setText (1, "yes", TextMatch.EXACT);
+		filter.setText (2, "yes", TextMatch.EXACT);
+		int [] events = {0};
+		filter.addListener (change -> events [0]++);
+		for (int logic = 0; logic < 8; logic++) {
+			for (int column = 0; column < 3; column++) {
+				filter.setLogic (column, (logic & (1 << column)) == 0 ? ColumnFilter.AND : ColumnFilter.OR);
+			}
+			for (int suspended = -2; suspended < 3; suspended++) {
+				for (int column = -1; column < 3; column++) filter.setSuspended (column, column == suspended);
+				int [] before = rows (filter);
+				String state = filter.saveState ();
+				int beforeEvents = events [0];
+				for (int excluded = -1; excluded < 3; excluded++) {
+					for (int row = 0; row < 16; row++) {
+						Boolean expected = null;
+						for (int column = -1; column < 3; column++) {
+							if (column == excluded || column == suspended) continue;
+							boolean bit = (row & (1 << (column + 1))) != 0;
+							if (expected == null) expected = bit;
+							else if ((logic & (1 << column)) == 0) expected &= bit;
+							else expected |= bit;
+						}
+						assertEquals (expected == null || expected, filter.matchesExcept (row, excluded),
+								"logic " + logic + " suspended " + suspended + " excluded " + excluded + " row " + row);
+					}
+				}
+				assertArrayEquals (before, rows (filter));
+				assertEquals (state, filter.saveState ());
+				assertEquals (beforeEvents, events [0], "value-list queries send no change events");
+			}
+		}
+		filter.clearAll ();
+		for (int excluded = -1; excluded < 3; excluded++) assertTrue (filter.matchesExcept (0, excluded));
+		assertThrows (IllegalArgumentException.class, () -> filter.matchesExcept (-1, 0));
+		assertThrows (IllegalArgumentException.class, () -> filter.matchesExcept (16, 0));
+		assertThrows (IllegalArgumentException.class, () -> filter.matchesExcept (0, -2));
+		assertThrows (IllegalArgumentException.class, () -> filter.matchesExcept (0, 3));
+	}
+
+	@Test
+	public void test_changingSearchColumnsAndTokenAlternativesReevaluatesTheRows () {
+		ColumnFilter filter = fruits ();
+		filter.setText (new int [] {0}, "a", TextMatch.CONTAINS);
+		assertArrayEquals (new int [] {0, 1, 3}, rows (filter));
+		filter.setText (new int [] {1}, "r", TextMatch.CONTAINS);
+		assertArrayEquals (new int [] {0, 2, 3, 5}, rows (filter), "a different column invalidates the previous mask");
+		filter.clearAll ();
+		filter.setText (0, "a,c", TextMatch.CONTAINS);
+		assertArrayEquals (new int [] {0, 1, 2, 3}, rows (filter));
+		filter.setText (0, "a", TextMatch.CONTAINS);
+		assertArrayEquals (new int [] {0, 1, 3}, rows (filter));
+		filter.setText (0, "a,f", TextMatch.CONTAINS);
+		assertArrayEquals (new int [] {0, 1, 3, 5}, rows (filter), "new alternatives can admit previously rejected rows");
+	}
+
+	@Test
 	public void test_valueLists () {
 		ColumnFilter filter = fruits ();
 		filter.setValues (1, "red", "black");
@@ -474,6 +541,10 @@ public class Test_org_eclipse_swt_internal_ColumnFilter {
 		plain.restoreState (state);
 		assertFalse (plain.isActive (2));
 		assertArrayEquals (new int [] {0, 1, 3}, rows (plain));
+		ColumnFilter inactive = fruits ();
+		inactive.restoreState (state);
+		assertFalse (inactive.isActive (2), "an id-only state does not invent an application id mapping");
+		assertArrayEquals (new int [] {0, 1, 3}, rows (inactive));
 	}
 
 	/* 6,400 rows: column 0 has 64 groups of 100 rows, column 1 the row number, column 2 "even" or "odd" */

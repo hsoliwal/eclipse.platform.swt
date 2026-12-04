@@ -103,6 +103,10 @@ public class Test_org_eclipse_swt_internal_RowPatch {
 		assertEquals (8, patch.removeAt (0));
 		assertEquals (2, patch.removeCount (0));
 		assertEquals (2, patch.insertRuns ());
+		assertEquals (0, patch.insertAt (0));
+		assertEquals (2, patch.insertCount (0));
+		assertEquals (5, patch.insertAt (1));
+		assertEquals (1, patch.insertCount (1));
 		assertEquals (101, patch.insertedId (0, 1));
 		assertEquals (102, patch.insertedId (1, 0));
 		assertEquals (2, patch.updateRuns ());
@@ -125,6 +129,35 @@ public class Test_org_eclipse_swt_internal_RowPatch {
 		assertArrayEquals (same, empty.apply (same));
 		assertNotSame (same, empty.apply (same));
 		assertFalse (RowPatch.builder (RowPatch.ROOT).update (0, 1).build ().isEmpty ());
+	}
+
+	@Test
+	public void test_diffWithoutRetainedRowsReplaysEmptyAndReplacementModels () {
+		long [][] models = {{}, {Long.MIN_VALUE, 0, Long.MAX_VALUE}, {7, 8}};
+		for (long [] before : models) {
+			for (long [] wanted : models) {
+				RowPatch patch = RowPatch.diff (RowPatch.ROOT, before, wanted);
+				assertArrayEquals (wanted, patch.apply (before));
+				assertArrayEquals (wanted, replay (patch, before));
+				assertEquals (before == wanted ? 0 : before.length, patch.removedCount ());
+				assertEquals (before == wanted ? 0 : wanted.length, patch.insertedCount ());
+				assertEquals (0, patch.moveCount ());
+			}
+		}
+	}
+
+	@Test
+	public void test_insertedIdsAreIndependentOfCallerArraysAndBuilderReuse () {
+		long [] supplied = {Long.MIN_VALUE, 9, Long.MAX_VALUE};
+		RowPatch.Builder builder = RowPatch.builder (17).insert (0, supplied);
+		RowPatch patch = builder.build ();
+		supplied [1] = 100;
+		builder.insert (3, 200);
+		assertEquals (17, patch.parent ());
+		assertEquals (1, patch.insertRuns ());
+		assertArrayEquals (new long [] {Long.MIN_VALUE, 9, Long.MAX_VALUE}, patch.apply (new long [0]));
+		assertEquals (9, patch.insertedId (0, 1));
+		assertThrows (IllegalArgumentException.class, () -> patch.insertedId (0, -1));
 	}
 
 	@Test
