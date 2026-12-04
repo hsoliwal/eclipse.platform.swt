@@ -4,16 +4,17 @@
 > site or date has been chosen (see "Open before release"). The known release
 > blockers are listed first, under "Read this first".
 >
-> - Checked against `master` at `032c4a5213ff` (merge of #639, 2026-11-30).
-> - Itemises the pull requests from #596 to #639 that reached `master`
->   (merged 2026-11-25 to 2026-11-30). Earlier fork changes are described by
+> - Checked against `master` at `ef7c8e2a4259` (merge of #651, 2026-12-04).
+> - Itemises the pull requests from #596 to #655 that reached `master`
+>   (merged 2026-11-25 to 2026-12-04). Earlier fork changes are described by
 >   area, not itemised. #612 reached `master` through #611, and #617 and #618
 >   through #616: they were merged into those pull requests' branches first.
->   #597 was closed without merging. #534 is open and not covered. The drafts
->   #640 and #641 are on HOLD and not merged; nothing from them ships (see
->   "Known limitations").
-> - GitHub counts 609 merged pull requests in this fork (2026-10-03 to
->   2026-11-30). 546 of them were merged into `master`; the others were merged
+>   #597 was closed without merging. #534 is open and not covered. The draft
+>   #640 was closed without merging on 2026-12-04; #655 carries its three
+>   restored upstream changes. #641, listed here before as a held draft, was
+>   merged on 2026-12-01 (see "Changes in #641 to #655").
+> - GitHub counts 624 merged pull requests in this fork (2026-10-03 to
+>   2026-12-04). 561 of them were merged into `master`; the others were merged
 >   into other branches, and not all of those reached `master` (for example
 >   #579; see #604).
 > - Measured numbers are copied from the pull request named next to them.
@@ -32,15 +33,24 @@
     the GTK and win32 `os_custom.c`).
   - A build without `-Dnative=<ws.os.arch>` therefore packages libraries that
     this Java code does not load. Natives must be rebuilt for every platform.
+  - #644 added twelve GTK native functions for `GLCanvas` (in `os.c`,
+    `gtk3.c` and `gtk4.c`), so the `4975r24` rebuild must include them. #649
+    reports that the seven GTK3 `4975r24` libraries compiled and linked in the
+    author's local build of its base `10af78f6`, which predates #644; no
+    rebuilt library is committed.
 - **Some upstream 4.42 changes were lost in fork merges.** The upstream base
-  contains them. #637 to #639 restored 13 of them, untested (see "Restored
-  upstream 4.42 changes"); the ones still missing from `master` are listed
-  under "Known limitations". The most visible one still missing: `GLCanvas`
-  with `GtkGLArea` on Wayland and GTK4 (`60e34a5bef`).
+  contains them. #637 to #639 restored 13 of them, #644 restored `GLCanvas`
+  with `GtkGLArea` on Wayland and GTK4 (`60e34a5bef`), and #655 restored three
+  more (`e2d1f88c37`, `6e0937b7db`, `e199091e2d`). None of these restorations
+  has a hosted test run (see "Restored upstream 4.42 changes" and "Changes in
+  #641 to #655"). Every upstream change that these notes listed as missing is
+  now on `master`; further candidates are unverified (see "Known
+  limitations").
 - **GitHub Actions has not run in this repository since 2026-11-15.** The last
   run on `master` (SWT Matrix Build 43729881492) executed no desktop test, and
-  214 pull requests have been merged into `master` since. No Windows, macOS,
-  GTK4 or Wayland test has run on a recent `master`. See "Test status".
+  229 pull requests have been merged into `master` since (2026-12-04). No
+  Windows, macOS, GTK4 or Wayland test has run on a recent `master` in CI.
+  See "Test status".
 - **Default behaviour changed.** On Windows, `Table`, `Tree`, `List`, `Combo`,
   `Text`, `CoolBar`, `ExpandBar` and `Composite` run in viewport mode by
   default. So do `CTabFolder` and `StyledText` on every platform, and `List` on
@@ -54,19 +64,20 @@
   - Some new public API exists only on Windows, and some has no `@since` tag.
 
   See "Other changes visible to applications" and "New public API".
-- **Many merged pull requests describe themselves as unqualified.** 62 merged
-  pull requests (57 of them into `master`) have "Draft" or "Hold" in their
-  title. Their descriptions list native Windows, pixel, `-Xcheck:jni` or
-  performance gates as not run. `docs/RELEASE_PREPARATION.md` states "RELEASE
-  HOLD — native execution and qualification required".
+- **Many merged pull requests describe themselves as unqualified.** 69 merged
+  pull requests (64 of them into `master`) have "Draft" or "Hold" in their
+  title (2026-12-04). Their descriptions list native Windows, pixel,
+  `-Xcheck:jni` or performance gates as not run. `docs/RELEASE_PREPARATION.md`
+  states "RELEASE HOLD — native execution and qualification required".
 
 ## Open before release
 
 These are owner decisions. These notes do not decide them.
 
 - **Native rebuild.** Rebuild the natives of every built platform from this
-  source at revision `4975r24`. This needs the per-OS CI. Whether to remove the
-  `4975r19` copies is part of the same decision.
+  source at revision `4975r24`, including the GTK `GLCanvas` functions of
+  #644. This needs the per-OS CI. Whether to remove the `4975r19` copies is
+  part of the same decision.
 - **CI of record.** Re-enable GitHub Actions for this repository, or name
   another CI whose results count for a release.
 - **Release name, update site and versions.** The fork keeps the
@@ -83,12 +94,12 @@ These are owner decisions. These notes do not decide them.
 - **Untagged and Windows-only public API.** Publish it (add `@since`, implement
   it on every platform) or restrict it (`@noreference` or non-public). The list
   is under "New public API".
-- **Upstream changes.** Restore the upstream 4.42 changes still listed under
-  "Known limitations", or confirm for each that a fork implementation
-  supersedes it. #637 to #639 restored 13 others; the drafts #640 and #641
-  are on HOLD until GTK3 and GTK4 SWT JUnit can run.
-  Separately, upstream `master` has 30 commits that the fork does not have yet
-  (on 2026-11-30), including 4.42 RC1.
+- **Upstream changes.** #637 to #639, #644 and #655 restored 17 upstream
+  4.42 changes, none of them tested on hosted CI. Review the further
+  candidates under "Known limitations", or confirm for each that a fork
+  implementation supersedes it.
+  Separately, upstream `master` has 73 commits that the fork does not have yet
+  (on 2026-12-04), including 4.42 RC1.
 - **OSGi wiring.** Keep the capability-based fragment wiring, which comes from
   an upstream commit that upstream `master` does not contain (`27956de355`), or
   return to `p2.inf`.
@@ -109,10 +120,11 @@ These are owner decisions. These notes do not decide them.
   - It lies between 4.42 M3 (`a67dc32d54`) and 4.42 RC1 (`16080ee4c2`). RC1
     and RC2 are the same commit.
   - The last upstream release is 4.41 (tag `R4_41`, SWT 3.135.0). Upstream has
-    no `R4_42` tag yet.
-- **Divergence:** on 2026-11-30, GitHub's compare shows the fork 3,823 commits
-  ahead of upstream `master` and 30 behind (upstream `master` at
-  `b11f6d7f8c`). The 30 include the two commits that make up 4.42 RC1.
+    no `R4_42` tag yet (checked 2026-12-04).
+- **Divergence:** on 2026-12-04, GitHub's compare shows the fork 3,891 commits
+  ahead of upstream `master` and 73 behind (upstream `master` at
+  `0477193cad`). The 73 include the two commits that make up 4.42 RC1. (On
+  2026-11-30 it was 3,823 ahead and 30 behind.)
 - **Requirements:** the fork keeps the `org.eclipse.swt` bundle and module
   names, the `org.eclipse.swt.*` packages and `JavaSE-21` as minimum Java.
 
@@ -206,7 +218,7 @@ initialised. The exceptions:
 | `swt.drawn.renderThread` (Windows) | `false` | `true` draws the frames of the drawn modes (`custom`, `maya`, `gpu`) of `Table`, `Tree` and `List` on the Display's render thread |
 | `swt.layerblend.native` | `false` | `true` loads the optional `swt-layerblend` native library for layer blending; without it, the Java path is used |
 | `org.eclipse.swt.custom.StyledText.content` | unset | In viewport mode, `StyledText` installs a paged content model by default; `gap` restores the gap-buffer `DefaultContent` |
-| `org.eclipse.swt.internal.gtk.virtualTableBoundedView` (GTK3) | `false` | `true` attaches only the visible rows plus overscan of a VIRTUAL `Table` to the GtkTreeView (#603) |
+| `org.eclipse.swt.internal.gtk.virtualTableBoundedView` (GTK3) | `false` | `true` attaches only the visible rows plus overscan of a VIRTUAL `Table` to the GtkTreeView (#603). Since #650, only rows on screen of a mapped table get `SetData`, with or without a `VirtualPageSource`; overscan rows do not |
 | `org.eclipse.swt.internal.gtk.virtualHorizontalViewport` (GTK3) | `false` | `true` adds a horizontal bounded view; it applies only together with the bounded view |
 | `org.eclipse.swt.internal.gtk.virtualTreeLogicalNativeModel` (GTK3) | `false` | `true` gives a VIRTUAL `Tree` a logical native model; such a tree gets no `VirtualPageSource` host (#603) |
 
@@ -255,6 +267,10 @@ restriction tag:
   additions to them: `LayeredViewport.addExclusiveControlLayer` (#609),
   `LayeredTransitions.fadeTo` (two overloads, #613), and
   `LayeredViewport.LayerGroup.setNative(boolean)` and `isNative()` (#623).
+- **More new public classes in `org.eclipse.swt.custom` (2026-12-04):**
+  `LayeredZOrder` (#654, static `reorder` and `bringToFront` for
+  `LayeredViewport` layers) and `GameViewportInput` with its nested
+  `Listener` interface (#651). See "Changes in #641 to #655".
 - **`org.eclipse.swt.graphics.BorderPainter`.**
 - **Windows only:** `org.eclipse.swt.widgets.StyleProcessor` (no `@since`) and
   `Button.getStyles()`, which carries `@since 3.131`, a version older than the
@@ -283,6 +299,171 @@ restriction tag:
   needs the `java.management` module.
 - **New event type numbers 57, 58 and 59** (`PartVisible`, `PartHidden`,
   `Viewport`). Upstream's highest is 56 (`EmptinessChanged`).
+
+## Changes in #641 to #655
+
+Merged into `master` from 2026-12-01 to 2026-12-04. Every pull request in this
+range that changes product code has DRAFT or HOLD in its title, or states in
+its description that native tests were not run. None has a CI run in this
+repository, because Actions is off (see "Test status").
+
+### Fixes and restored upstream changes
+
+- **GTK VIRTUAL `Tree`, `TreeItem.removeAll()` (#641):** in the default
+  `GtkTreeStore` mode (the only mode on GTK4), `removeAll()` now also sets the
+  logical child count to 0. `getItemCount()` returns 0, and `getItem`,
+  `getItems`, `setExpanded(true)` and `new TreeItem(parent, ...)` no longer
+  re-create the removed children as placeholder rows or request `SetData` for
+  them. `Tree.remove`, which `setItemCount` uses to shrink, does the same.
+  Non-VIRTUAL trees and the GTK3 logical-native mode are unchanged. Merged
+  with HOLD in its title.
+- **GTK opt-in bounded view of a VIRTUAL `Table` (#650):** a row attached
+  only as overscan no longer gets `SetData`; only rows on screen do, with or
+  without a `VirtualPageSource`. #650 states that `master` asked for up to
+  about 21 rows when about 10 were shown, after the native window was
+  replaced. The on-screen check needs a mapped table, so an unmapped bounded
+  table (for example one whose shell was never opened) no longer sends
+  `SetData` at all, also not from `computeSize` or `pack` (review comment on
+  #655). The default full model is unchanged, and the bounded view stays
+  opt-in.
+- **Windows `Composite` non-client paint (#648):** the themed `WM_NCPAINT`
+  fallback now uses the shared client clip that checks the result of
+  `ExcludeClipRect`, takes separate `SM_CXEDGE` and `SM_CYEDGE` insets, and
+  paints the theme background only when a drawable region is left. An
+  explicitly selected bevel no longer falls through to the theme painter when
+  no window DC is available, and both paths stop if the widget was disposed
+  during the forwarded `WM_NCPAINT`. Marked HOLD; its new Win32 test has not
+  run on Windows.
+- **`GLCanvas` with `GtkGLArea` on Wayland and GTK4 (#644, upstream
+  `60e34a5bef`):**
+  - On GTK4 and on Wayland, `GLCanvas` uses a `GtkGLArea` instead of GLX and
+    an X11 child window. GTK3 on X11 keeps the GLX path.
+  - GDK creates core-profile contexts only, so the fixed-function pipeline
+    needs `GDK_GL=legacy` on GTK3. A `GLData` that asks for accumulation or
+    stereo buffers, more than 8-bit colour or stencil, or more than 24-bit
+    depth fails with `ERROR_UNSUPPORTED_DEPTH`.
+  - `GLCanvas` gains public overrides of the inherited `redraw()` and
+    `redraw(int, int, int, int, boolean)`.
+  - Twelve new GTK JNI functions. Marked HOLD: the natives are not built and
+    no GL runtime test has run (see "Known issues and holds" below).
+- **GTK `List`, `Table` and `Tree` (#655, upstream `e2d1f88c37`,
+  `6e0937b7db` and `e199091e2d`).** These are the three changes of the
+  closed draft #640:
+  - `List.setSelection(String[])` reads the items once instead of once per
+    string; a VIRTUAL `List` still reads its rows lazily.
+    `List.indexOf(String, int)` returns -1 for an out-of-range start instead
+    of throwing.
+  - `Table`, `Tree` and `List` share one cell-renderer lookup (new internal
+    class `CellRenderers`).
+  - A non-VIRTUAL `Tree` caches its root and per-item child counts and
+    invalidates them on every row insertion or removal. A VIRTUAL `Tree`
+    keeps its logical counts as before.
+  - #655 is titled DRAFT; its description leaves native acceptance pending.
+    See "Test status" for the author's local GTK run.
+
+### New API (opt-in, no `@since` tag)
+
+- **`org.eclipse.swt.custom.LayeredZOrder` (#654):**
+  - `reorder(LayeredViewport, Layer...)` sets the complete bottom-to-top
+    order of a viewport's layers with the fewest `Layer.moveTo` calls, inside
+    one `beginUpdate`/`endUpdate`, so native image composition receives only
+    the final order.
+  - `bringToFront(LayeredViewport, Layer...)` raises the given layers and
+    keeps the relative order of the others.
+  - Both check every layer before changing anything and return the number of
+    moves. Native child controls keep their OS-owned Z order.
+  - Its description says DRAFT/HOLD: the new JUnit and Maya pixel tests were
+    added but not compiled or run against SWT.
+- **`org.eclipse.swt.custom.GameViewportInput` (#651):** an opt-in pointer
+  helper. A `Listener` receives pan, transform, release and cancel callbacks,
+  fed from libGDX-style `touchDown`/`touchDragged`/`touchUp` calls, SDL3
+  normalized finger events or batched multi-finger frames, for up to 16
+  pointers. It installs no listener and changes no existing widget, event
+  dispatch or JNI. It is common desktop code that the platform fragments
+  compile, not part of the separate mobile build.
+  Marked HOLD; it states that its CI and mobile hardware runs have not
+  happened.
+
+### Performance
+
+- **GTK VIRTUAL `Table` with a `VirtualPageSource` (#652):** when a block of
+  rows arrives, only the materialized `TableItem`s in the refreshed range are
+  invalidated, found through `VirtualItemStorage`'s sorted index (as in
+  #624), instead of a lookup for every logical row in the range. No timing is
+  claimed. #652 states that its new GTK test has not run.
+
+### CI and build
+
+- **Release tool `tools/release/check_junit_coverage.py` (#643, #646):** a
+  test case counts only from a `testsuite` directly under the root. Refused:
+  nested `testsuite` elements inside `properties`, summary counters that
+  contradict the observed test cases (also on a `testsuites` wrapper),
+  symlinked or non-regular reports and report directories, a DOCTYPE, and a
+  test case marked both skipped and failed. Surefire's `flakyFailure`,
+  `flakyError`, `rerunFailure` and `rerunError` now count as failed attempts.
+  New Python tests cover this. No SWT Java code changes.
+- **`m3-release-readiness.yml` (#646):** runs every `tools/release/test_*.py`
+  module and writes a test-execution receipt
+  (`SWT_RELEASE_TEST_EXECUTION.json`) with the test count and source SHA-256
+  values. It has not run, because Actions is off.
+- **`win32-native-region-batch-20261122.yml` (#647):** adds
+  `tests/org.eclipse.swt.tests/verify_win32_print_junit_reports.py`, which
+  requires exactly one successful, unskipped Surefire result for each of 12
+  Win32 border and `WM_PRINT` test methods, and corrects the region-batch
+  summary from 2/2 to 3/3. The workflow file no longer parses; see "Known
+  issues and holds".
+- **SWT tools project (#645):** `bundles/org.eclipse.swt.tools/.classpath`
+  names `JavaSE-21` again, matching the tools `MANIFEST.MF` and JDT
+  preferences. The Tycho build does not read `.classpath`.
+
+### Tests
+
+- **#649:** nine new headless test methods in `VirtualRowExtentsTests`,
+  `Test_org_eclipse_swt_internal_ColumnFilter`, `..._ItemRange` and
+  `..._RowPatch`, and refreshed `docs/RELEASE_PREPARATION.md`,
+  `docs/RELEASE_READINESS.md` and `tests/org.eclipse.swt.tests/Readme.md`. No
+  production code changes. #649 reports 106/106 headless JUnit tests passing
+  in the author's local run, and no native JUnit test run.
+- **Regression tests added with the changes above:** #641 (14 `Tree` tests:
+  upstream's two VIRTUAL tests from `e199091e2d` and twelve GTK tests), #648
+  (one Win32 `Composite` test), #650 (a tighter bounded-`Table` assertion),
+  #652 (one GTK `Table` test), #654 (`Test_org_eclipse_swt_custom_LayeredZOrder`,
+  registered in `AllWidgetTests`, and one Maya native-layer pixel test), #655
+  (three `Tree` child-count tests and one GTK `List.indexOf` assertion) and
+  #651 (four standalone programs under `tests/org.eclipse.swt.tests/native`
+  and a workflow that runs them). None has run in this repository's CI.
+
+### Known issues and holds
+
+- **A bounded virtual `Table` test now needs the table mapped.**
+  `test_virtualGtkBoundedTableProviderRemovalClearsRendererIterLeases` drives
+  `cellDataProc` on a bounded VIRTUAL table whose shell was never opened.
+  After #650's visible-row `SetData` gate, its `SetData` listener is not
+  called. The review comments on #650 and #655 report that it failed 3 of 3
+  times in each GTK3 mode on #655's head in the author's local run, and
+  passed on `master` at `10af78f6`. The test must open and lay out the shell and
+  show the row before driving `cellDataProc`; that change is not on `master`.
+  The #650 comment said the pull request was held until then; it was merged.
+- **`GLCanvas` on Wayland and GTK4 (#644):** the natives and the GL runtime
+  tests are pending. The twelve new natives exist as source only; they need
+  the coordinated `4975r24` rebuild (see "Read this first"), and no C compile
+  was done. The runtime tests #644 asks for have not run: create,
+  `setCurrent`, `swapBuffers`, resize and dispose on X11/GTK3, Wayland/GTK3
+  and GTK4 with a GL-capable runner and `-Xcheck:jni`, plus the OpenGL
+  snippets by hand.
+- **`win32-native-region-batch-20261122.yml` does not parse after #647.** The
+  two report paths under `path: |` in its upload step are not indented below
+  `path:`, and a YAML parser (PyYAML) stops at line 96. The file parsed
+  before #647; #647's description does not mention the problem.
+- **Merged with DRAFT or HOLD in the title:** #641, #644, #647, #648, #651,
+  #653 and #655. #650, #652 and #654 state in their descriptions that their
+  native or platform tests have not run.
+
+### Not itemised
+
+#642 (the previous refresh of these notes) and #653 (one row in
+`.github/HISTORY_AUDIT.tsv`, which records its own coverage as partial; no
+product change).
 
 ## Changes in #596 to #639
 
@@ -441,7 +622,9 @@ braced code style.
   this Java code loads native revision `r24`, which is not built yet (see
   "Read this first"). The pull requests report javac 21 compiles of the GTK
   and win32 source sets, and for #639 also Cocoa, with 0 errors.
-- **Held, not shipped:** the drafts #640 and #641 (see "Known limitations").
+- **Later:** the draft #640 was closed without merging, and #655 carries its
+  three restored changes; #641 was merged. Both are described under
+  "Changes in #641 to #655".
 
 ### Build, CI and documentation (#628, #631, #632, #633)
 
@@ -502,37 +685,40 @@ According to its README:
   libraries), GTK on Windows x86_64 (`4965r11` and `4967r8`), Solaris and
   loongarch64 (no libraries).
 - **Tested platforms:** GTK3 on X11 is the only desktop platform tested on a
-  recent `master`, through hsoliwal/nebula's CI (see "Test status"). GTK4,
-  Wayland, Windows and macOS have no test run on a recent `master`.
-- **`GLCanvas` on Wayland and GTK4** does not have upstream 4.42's `GtkGLArea`
-  implementation (see "Known limitations").
+  recent `master` in CI, through hsoliwal/nebula's CI (see "Test status").
+  GTK4, Wayland, Windows and macOS have no CI test run on a recent `master`.
+  The author's local GTK3 and GTK4 run on #655's head is described under
+  "Test status".
+- **`GLCanvas` on Wayland and GTK4** uses upstream 4.42's `GtkGLArea`
+  implementation again since #644, but its natives are not built and it has
+  no runtime test (see "Known limitations").
 
 ## Known limitations
 
-- **Upstream 4.42 changes missing from `master`.** The upstream base contains
-  them; merges into the fork lost them. #637 to #639 restored 13 others (see
-  "Restored upstream 4.42 changes").
-  - `GLCanvas` with `GtkGLArea` on Wayland and GTK4 (`60e34a5bef`);
-  - the GTK `List.setSelection(String[])` fetch fix (`e2d1f88c37`);
-  - the shared GTK cell-renderer lookups (`6e0937b7db`;
-    `CellRenderers.java` is absent);
-  - the GTK cached `Tree` and `TreeItem` child counts (`e199091e2d`).
-
-  The draft #640 restores the last three, adapted to the fork's viewport
-  owners. It is on HOLD until GTK3 and GTK4 SWT JUnit, including the viewport
-  and virtual-tree suites, can run, and is not merged.
+- **Upstream 4.42 changes that were missing from `master`.** The upstream
+  base contains them; merges into the fork lost them. All four that these
+  notes listed are on `master` again, untested on hosted CI:
+  - `GLCanvas` with `GtkGLArea` on Wayland and GTK4 (`60e34a5bef`), by #644;
+    its natives are not built and its runtime tests have not run;
+  - the GTK `List.setSelection(String[])` fetch fix (`e2d1f88c37`), the
+    shared GTK cell-renderer lookups (`6e0937b7db`, `CellRenderers.java`) and
+    the GTK cached `Tree` and `TreeItem` child counts (`e199091e2d`), by #655,
+    which replaced the closed draft #640.
 
   **Unverified:** a line-level comparison of the upstream 4.42-cycle commits
   flags more candidates that may be partly missing, for example `711b8fbda1`
   (StyledText selection of many rows). Each needs review; a fork rewrite may
   supersede some of them.
-- **VIRTUAL GTK `Tree` after `TreeItem.removeAll()`:** in the default
-  `GtkTreeStore` mode (the only mode on GTK4), `removeAll()` removes the native
-  rows but keeps the logical child count. `getItemCount()` stays above 0, and
-  `getItem`, `getItems`, `setExpanded(true)` and `new TreeItem(parent, ...)`
-  re-create the removed children as placeholder rows and request `SetData`
-  for them. The fix, draft #641, is on HOLD for the same test gates and is not
-  merged.
+- **VIRTUAL GTK `Tree` after `TreeItem.removeAll()`:** fixed by #641 (merged
+  2026-12-01 with HOLD in its title; see "Changes in #641 to #655"). Its
+  tests have no CI run; the review comment on #655 reports that #641's 14
+  tests passed in the author's local GTK run in all four modes it tried.
+- **GTK3 test `test_virtualGtkBoundedTableProviderRemovalClearsRendererIterLeases`**
+  expects `SetData` from a table that is not mapped, which #650 no longer
+  sends. The test needs to map the table first; see "Known issues and holds"
+  under "Changes in #641 to #655".
+- **`win32-native-region-batch-20261122.yml`** does not parse as YAML since
+  #647 (see "Known issues and holds" under "Changes in #641 to #655").
 - **Platform-asymmetric public API:** `Tree.m3Splice`, `TreeItem.m3Splice`,
   `StyleProcessor` and `Button.getStyles()` exist only on Windows. Code that
   uses them compiles against the Windows fragment and fails elsewhere.
@@ -542,7 +728,8 @@ According to its README:
 - **`@since` values** do not match a released version (see "Open before
   release").
 - **Opt-in GTK3 bounded view:** not yet the default; see #603 for the open
-  differences.
+  differences. #650 removed the overscan `SetData` difference and states that
+  the page-source end-anchor and header-pixel differences remain.
 - **Skipped tests:** the latest GTK3 `AllTests` run skipped 519 tests, among
   them several `*ViewportDifferential` test classes.
 
@@ -550,8 +737,9 @@ According to its README:
 
 Facts only. No licensing decision is recorded here.
 
-- 718 files on `master`, not counting these notes, contain
-  `Apache-2.0 OR EPL-2.0`; the upstream base has none.
+- 727 files on `master` at `ef7c8e2a4259`, not counting these notes, contain
+  `Apache-2.0 OR EPL-2.0`; the upstream base has none. (718 at #639; #651
+  and #654 added nine new files that carry it, and no file lost it.)
 - `LICENSE`, `NOTICE` and `bundles/org.eclipse.swt/about.html` are unchanged
   from the upstream base.
 - The `org.eclipse.swt.maya` fragment manifest says
@@ -571,16 +759,39 @@ Facts only. No licensing decision is recorded here.
     desktop test.
   - The last `master` run that executed the desktop test suites was SWT Matrix
     Build 37772479345 on 2026-10-08, on Java 25 at `17c8d0bc`: 5,052 tests,
-    5,020 passed, 28 skipped, 4 failed. 460 pull requests have been merged
-    into `master` since.
+    5,020 passed, 28 skipped, 4 failed. 475 pull requests have been merged
+    into `master` since (2026-12-04).
+  - None of the pull requests #641 to #655 has a check run.
 - **Runs in hsoliwal/nebula's CI:**
   - **GTK3 `AllTests` at SWT `448e608f81`** (merge of #601, 2026-11-25): run
     45626880970 built the GTK natives from source (`-Dnative=gtk.linux.x86_64`)
     and ran 7,507 tests with 0 failures, 0 errors and 519 skipped. Since then,
-    39 of the pull requests listed above have reached `master`, among them the
-    restored upstream changes of #637 to #639, which no test run covers.
+    54 of the pull requests listed above have reached `master`, among them the
+    restored upstream changes of #637 to #639, #644 and #655, which no CI run
+    covers.
   - **`Test_VirtualItemStorage` at SWT `3bf3209f59`** (merge of #625): run
     46335722855 (2026-11-30) passed. `VirtualItemStorage.java` and
-    `Test_VirtualItemStorage.java` are byte-identical on today's `master`.
+    `Test_VirtualItemStorage.java` are byte-identical on today's `master`
+    (`ef7c8e2a4259`).
+- **The author's local GTK run on #655's head** (review comment on #655,
+  2026-12-04; not CI). Setup: WSL, a dedicated Xvfb on X11 and `r24` natives;
+  #655's head `9323bade` against `master` at `10af78f6`, each difference
+  rerun three times. #655's head already contained the changes of #641,
+  #650 and #652, but not those of #644, #648, #649, #651 or #654.
+  - Failed on #655's head, passed on `master`:
+    `test_virtualGtkBoundedTableProviderRemovalClearsRendererIterLeases`, 3 of
+    3 in GTK3 default, logical and bounded mode (see "Known issues and holds").
+  - Failed on `master`, passed on #655's head:
+    `List` `test_indexOfLjava_lang_StringI` in all four modes tried, and the
+    bounded-`Table` focus-scroll test (21 rows asked with 10 visible on
+    `master`).
+  - #641's 14 tests passed in all four modes; the three new `Tree` count
+    tests and #652's test passed. A seeded test plan for the `Tree`
+    child-count cache passed 26/26 in GTK3 default, GTK3 logical and GTK4.
+    The `Tree`, `TreeItem`, `List` and `Table` suites and 105 viewport and
+    virtual test classes differed from `master` only in flakes that failed on
+    both trees in reruns.
+  - Not run: Wayland, GTK4 logical mode, the full `AllTests` suite, Tycho and
+    hosted CI.
 - **Not run on the current `master`:** Windows, macOS, GTK4 and Wayland test
   suites, API Tools, Javadoc, JNI regeneration and native builds.
