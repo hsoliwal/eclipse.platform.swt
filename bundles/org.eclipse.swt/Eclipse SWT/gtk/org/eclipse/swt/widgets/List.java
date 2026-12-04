@@ -1283,22 +1283,7 @@ public int [] getSelectionIndices () {
 }
 
 long getTextRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-    if (list == 0) {
-        return 0;
-    }
-	long originalList = list;
-	long textRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_TEXT (renderer)) {
-			textRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return textRenderer;
+	return CellRenderers.getTextRenderer (column);
 }
 
 /**
@@ -1688,6 +1673,9 @@ public int indexOf (String string, int start) {
     if (string == null) {
         error(SWT.ERROR_NULL_ARGUMENT);
     }
+    if (start < 0) {
+        return -1;
+    }
 	if ((style & SWT.VIRTUAL) != 0 && start >= 0) {
 		/* the rows are read from start up to the match, each requested only when it is reached */
 		for (int i=start; !isDisposed () && i<GTK.gtk_tree_model_iter_n_children (modelHandle, 0); i++) {
@@ -1697,7 +1685,13 @@ public int indexOf (String string, int start) {
 		}
 		return -1;
 	}
-	String [] items = getItems ();
+	return indexOf (getItems (), string, start);
+}
+
+private static int indexOf (String [] items, String string, int start) {
+    if (start < 0 || start >= items.length) {
+        return -1;
+    }
 	for (int i=start; i<items.length; i++) {
         if (items [i].equals(string)) {
             return i;
@@ -2520,11 +2514,13 @@ public void setSelection (String [] items) {
         return;
     }
 	boolean first = true;
+	/* fetch the items once; a VIRTUAL list keeps reading its rows lazily (indexOf), as fetching all would request every row */
+	String [] listItems = (style & SWT.VIRTUAL) != 0 ? null : getItems ();
 	for (int i = 0; i < length; i++) {
 		int index = 0;
 		String string = items [i];
 		if (string != null) {
-			while ((index = indexOf (string, index)) != -1) {
+			while ((index = listItems != null ? indexOf (listItems, string, index) : indexOf (string, index)) != -1) {
 				if ((style & SWT.MULTI) != 0) {
 					if (first) {
 						first = false;
