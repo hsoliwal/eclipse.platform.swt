@@ -13,6 +13,7 @@ package org.eclipse.swt.tests.win32.widgets;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Color;
@@ -41,12 +42,20 @@ import org.junit.jupiter.api.Test;
  * whose foreground, background, line attributes, font, clipping and native HDC
  * state are set before WM_PRINT and compared afterwards. Raised relief must be
  * lighter at the top edge than at the bottom edge, and sunken relief darker.
+ *
+ * Screen readback needs an interactive, unobscured desktop. Without one,
+ * GetPixel on the window DC returns CLR_INVALID; the print checks still run
+ * and the test is then skipped by an assumption that names the cause.
  */
 @SuppressWarnings("restriction")
 public class Test_org_eclipse_swt_widgets_ControlBorder {
 
+	/* GetPixel result for a pixel outside the DC's clipping region. */
+	private static final int CLR_INVALID = 0xFFFFFFFF;
+
 	private Display display;
 	private Shell shell;
+	private boolean screenReadbackUnavailable;
 
 	@BeforeEach
 	public void setUp() {
@@ -79,6 +88,7 @@ public class Test_org_eclipse_swt_widgets_ControlBorder {
 				control.dispose();
 			}
 		}
+		assumeScreenReadback();
 	}
 
 	/** A control other than a direct Composite/Canvas: the Control edge kernel draws raised relief. */
@@ -93,6 +103,7 @@ public class Test_org_eclipse_swt_widgets_ControlBorder {
 		} finally {
 			button.dispose();
 		}
+		assumeScreenReadback();
 	}
 
 	private void assertDirection(Control control, int relief, boolean raised) {
@@ -104,17 +115,30 @@ public class Test_org_eclipse_swt_widgets_ControlBorder {
 		assertTrue(width > 8 && height > 8, "fixture frame too small");
 		String name = control.getClass().getSimpleName() + " relief " + relief;
 
-		int[] screen = screenSamples(control, width, height);
 		int[] print = printSamples(control, width, height);
 		if (raised) {
-			assertTrue(screen[0] > screen[1], name + ": raised screen frame must be lighter at the top");
 			assertTrue(print[0] > print[1], name + ": raised printed frame must be lighter at the top");
 		} else {
-			assertTrue(screen[0] < screen[1], name + ": sunken screen frame must be darker at the top");
 			assertTrue(print[0] < print[1], name + ": sunken printed frame must be darker at the top");
+		}
+		int[] screen = screenSamples(control, width, height);
+		if (screen == null) {
+			screenReadbackUnavailable = true;
+		} else if (raised) {
+			assertTrue(screen[0] > screen[1], name + ": raised screen frame must be lighter at the top");
+		} else {
+			assertTrue(screen[0] < screen[1], name + ": sunken screen frame must be darker at the top");
 		}
 	}
 
+	/* Every print check has run; report a skipped screen check instead of a pass. */
+	private void assumeScreenReadback() {
+		assumeFalse(screenReadbackUnavailable, "GetPixel on the window DC returned CLR_INVALID:"
+				+ " the screen pixel check needs an interactive, unobscured desktop."
+				+ " The WM_PRINT direction and GC-state checks ran and passed.");
+	}
+
+	/* Returns null when the window DC has no readable desktop pixels. */
 	private int[] screenSamples(Control control, int width, int height) {
 		// Repaint the native frame synchronously, then read it back from the window DC.
 		assertTrue(OS.RedrawWindow(control.handle, null, 0,
@@ -125,10 +149,12 @@ public class Test_org_eclipse_swt_widgets_ControlBorder {
 		long dc = OS.GetWindowDC(control.handle);
 		assertTrue(dc != 0, "visible control must have a window DC");
 		try {
-			return new int[] {
-					brightness(OS.GetPixel(dc, width / 2, 0)),
-					brightness(OS.GetPixel(dc, width / 2, height - 1))
-			};
+			int top = OS.GetPixel(dc, width / 2, 0);
+			int bottom = OS.GetPixel(dc, width / 2, height - 1);
+			if (top == CLR_INVALID || bottom == CLR_INVALID) {
+				return null;
+			}
+			return new int[] {brightness(top), brightness(bottom)};
 		} finally {
 			OS.ReleaseDC(control.handle, dc);
 		}
@@ -191,7 +217,7 @@ public class Test_org_eclipse_swt_widgets_ControlBorder {
 	}
 
 	private static int brightness(int colorRef) {
-		assertTrue(colorRef != -1, "border samples must lie inside the HDC");
+		assertTrue(colorRef != CLR_INVALID, "border samples must lie inside the HDC");
 		return (colorRef & 0xff) + ((colorRef >>> 8) & 0xff) + ((colorRef >>> 16) & 0xff);
 	}
 }

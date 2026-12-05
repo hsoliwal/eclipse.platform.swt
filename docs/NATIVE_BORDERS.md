@@ -50,7 +50,7 @@ control's allocation.
 
 | Backend | Frame owner and rendering |
 | --- | --- |
-| Win32 | The control's existing HWND. `Control` saves the original edge bits on the first override. All four visible values select `WS_EX_CLIENTEDGE`. `SHADOW_IN` is that native client edge. Direct `Composite` and `Canvas` repaint it with their existing `DrawEdge` bevel painter. On other controls, `SHADOW_OUT` and the etched values draw `OS.DrawEdge` (`EDGE_RAISED`, `EDGE_ETCHED` / `EDGE_BUMP`) over the client edge after the native non-client paint. `WS_EX_WINDOWEDGE` is not used, because Windows clears it on a child window without a dialog or sizing frame. `SHADOW_NONE` removes the whole native edge: the extended edge bits and `WS_BORDER`. `getBorderWidth()` reports the selected edge, and a layout is requested only when that width changes. A top-level `Shell` refuses every value except `SWT.DEFAULT` with `SWT.ERROR_NOT_IMPLEMENTED` before any native change, because its frame is the window caption. `SHADOW_OUT` and the etched values are also refused when the border handle is a different window than the control (a `Tree` once it has created its header parent window). |
+| Win32 | The control's existing HWND. `Control` saves the original edge bits on the first override. All four visible values select `WS_EX_CLIENTEDGE`. `SHADOW_IN` is that native client edge. Direct `Composite` and `Canvas` repaint it with their existing `DrawEdge` bevel painter. On other controls, `SHADOW_OUT` and the etched values draw `OS.DrawEdge` (`EDGE_RAISED`, `EDGE_ETCHED` / `EDGE_BUMP`) over the client edge after the native non-client paint. `WS_EX_WINDOWEDGE` is not used, because Windows clears it on a child window without a dialog or sizing frame. `SHADOW_NONE` removes the whole native edge: the extended edge bits and `WS_BORDER`. `getBorderWidth()` reports the selected edge, and a layout is requested only when that width changes. A window with a native caption (`WS_CAPTION`: a captioned `Shell`, or a child `Decorations` created with `SWT.TITLE`) refuses every value except `SWT.DEFAULT` with `SWT.ERROR_NOT_IMPLEMENTED` before any native change, because its frame is the window caption; a captionless `Shell` or `Decorations` accepts every value. `SHADOW_OUT` and the etched values are also refused when the border handle is a different window than the control (a `Tree` once it has created its header parent window). |
 | GTK 3 and GTK 4 | A per-Control CSS provider, separate from the colour provider, attached to `borderHandle()`. That is the `GtkScrolledWindow` for a `Scrollable` that has one (for example a bordered or scrolling `Composite` or `Canvas`, `Table`, `Tree` and multi-line `Text`), and the `GtkEntry` / `GtkSpinButton` itself for single-line `Text` and `Spinner`. |
 | Cocoa | Relief is drawn over the existing `NSScrollView` bezel of a bordered `Scrollable`. The etched values need at least two points of bezel on each side. `SHADOW_NONE` and other frame types refuse with `SWT.ERROR_NOT_IMPLEMENTED`. |
 | Mobile (Android, iOS) | Delegated to `MobilePlatform.setBorderRelief`. A transport that does not support a value refuses it with `SWT.ERROR_NOT_IMPLEMENTED`. |
@@ -103,7 +103,11 @@ Win32 pixel tests now cover the raised and sunken direction of a direct
 in `WM_PRINT`, with the caller's GC and HDC state checked after printing
 (`Test_org_eclipse_swt_widgets_ControlBorder` in the Win32 tests). The
 Win32 `Composite` tests check the client-edge selection for raised relief on
-a `Button` and the Shell refusal. A cross-platform test checks that invalid
+a `Button`, the refusal on a captioned `Shell` and a captioned child
+`Decorations`, the accepted relief on a captionless `Shell`, and the `Tree`
+refusal once its header parent window exists. The screen half of the pixel
+test is skipped, with a message, when the window DC returns `CLR_INVALID`
+(no interactive desktop). A cross-platform test checks that invalid
 values are refused without changing any observable state. The Win32
 `DateTime` and `TabFolder` custom-frame paths still have no dedicated pixel
 tests.

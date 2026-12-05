@@ -36,9 +36,13 @@ These properties are independent from widget-level Group shadow styles.
   raised and etched paint uses the existing window's non-client paint path
   and the `WM_PRINT` path; no new HWND, JNI symbol or compositor is
   introduced. The original edge bits are restored by `SWT.DEFAULT`.
-  A top-level `Shell` refuses every value except `SWT.DEFAULT` with
-  `SWT.ERROR_NOT_IMPLEMENTED` before any native change: its frame is the
-  window caption, and clearing `WS_BORDER` would also clear `WS_CAPTION`.
+  A window whose border handle has a native caption (`WS_CAPTION`, for
+  example a `Shell` or a child `Decorations` created with `SWT.TITLE`)
+  refuses every value except `SWT.DEFAULT` with `SWT.ERROR_NOT_IMPLEMENTED`
+  before any native change: its frame is the window caption, and clearing
+  `WS_BORDER` would also clear `WS_CAPTION`. The guard reads the native
+  style, not the widget class, so a captionless `Shell` or `Decorations`
+  (for example `SWT.NO_TRIM`) keeps accepting every relief.
   A raised or etched relief is also refused with `SWT.ERROR_NOT_IMPLEMENTED`
   when the control's border handle is not its own handle, unless it is a
   direct `Composite` or `Canvas`. On Win32 this is a `Tree` once it has
@@ -268,12 +272,23 @@ created its header parent window) is refused with `SWT.ERROR_NOT_IMPLEMENTED`, a
 already was. Constructor SWT style bits, native HWND and JNI bindings are
 unchanged.
 
-A top-level `Shell` refuses every relief except `SWT.DEFAULT` with
-`SWT.ERROR_NOT_IMPLEMENTED`, through both `setBorderRelief` and the
-`setBorderStyle` alias, before any native change. A Shell's frame is its
-window caption: `WS_CAPTION` is `WS_BORDER | WS_DLGFRAME`, and a ctypes probe
-showed that clearing `WS_BORDER` turned style `0x04cf0000` into `0x044f0000`,
-which removes the title bar. `SWT.DEFAULT` still succeeds on a Shell.
+A window whose border handle has `WS_CAPTION` refuses every relief except
+`SWT.DEFAULT` with `SWT.ERROR_NOT_IMPLEMENTED`, through both
+`setBorderRelief` and the `setBorderStyle` alias, before any native change.
+That covers a captioned `Shell` and a child `Decorations` created with
+`SWT.TITLE`. Such a window's frame is its caption: `WS_CAPTION` is
+`WS_BORDER | WS_DLGFRAME`, and a ctypes probe showed that clearing
+`WS_BORDER` turned style `0x04cf0000` into `0x044f0000`, which removes the
+title bar. `SWT.DEFAULT` still succeeds on such a window. The guard tests
+the native style rather than the widget class, so a captionless `Shell` or
+`Decorations`, such as `new Shell(display, SWT.NO_TRIM | SWT.ON_TOP)`,
+keeps the relief behaviour it had before.
+
+The client-edge ring that a raised or etched relief repaints is
+`SM_CXEDGE`/`SM_CYEDGE` wide at the control's zoom, while `DrawEdge` draws a
+two-device-pixel edge. Above 100% zoom the ring can therefore be wider than
+the repainted edge, and the inner remainder keeps the native client-edge
+pixels. This has not been measured at 125/150/200%.
 
 Two etched modes use the same extended Win32 frame bits but different
 `DrawEdge` flags. A client-only `InvalidateRect` does not guarantee a new
@@ -287,8 +302,10 @@ Win32-specific regression coverage must assert native CLIENTEDGE selection
 for raised relief on direct Composite/Canvas and on other native peers, with
 WINDOWEDGE clear and a non-zero border width; assert the raised direction of
 the printed ring and that the caller's HDC state is unchanged; assert that a
-Shell refuses every non-default relief without changing its style, extended
-style, trim or caption; verify inverse setter precedence; and exercise etched
+captioned Shell or child Decorations refuses every non-default relief without
+changing its style, extended style, trim or caption, that a captionless Shell
+still accepts every relief, and that a Tree refuses raised relief only once it
+has a header parent window; verify inverse setter precedence; and exercise etched
 transitions/reset without falsely equating geometry assertions with
 screen-pixel proof. Native Win32 screenshots at multiple DPIs, dark/high-
 contrast themes, RTL, scrolling, printing and Maya compatibility remain

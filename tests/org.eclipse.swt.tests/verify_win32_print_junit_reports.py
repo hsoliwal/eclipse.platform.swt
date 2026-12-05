@@ -20,6 +20,9 @@ REQUIRED = frozenset({
     "test_nativeEtchedTransitionsPreserveFrameAndBevelPrecedence",
     "test_nativeOtherControlOutsetUsesClientEdgeAndRaisedEdge",
     "test_nativeShellReliefRefusedBeforeNativeChange",
+    "test_nativeCaptionedDecorationsReliefRefusedBeforeNativeChange",
+    "test_nativeCaptionlessShellAcceptsReliefAndRestoresDefault",
+    "test_nativeTreeRaisedReliefRefusedOnceHeaderParentExists",
     "test_nativeControlEtchedTinyFramePrintKeepsCallerHdc",
     "test_nativeReliefPrintingMatchesBevelAndPreservesCallerDC",
     "test_nativeReliefPrintingRespectsPRFCheckVisible",
@@ -104,9 +107,9 @@ class ReportVerifierTests(unittest.TestCase):
         ET.ElementTree(root).write(p, encoding="utf-8", xml_declaration=True)
         return p
 
-    def test_all_thirteen_pass(self) -> None:
-        self.assertEqual(len(REQUIRED), 13)
-        self.assertEqual(len(verify([self.report()])), 13)
+    def test_all_sixteen_pass(self) -> None:
+        self.assertEqual(len(REQUIRED), 16)
+        self.assertEqual(len(verify([self.report()])), 16)
 
     def test_extra_unrelated_cases_do_not_satisfy_a_missing_native_case(self) -> None:
         missing = next(iter(REQUIRED))
@@ -151,7 +154,7 @@ class ReportVerifierTests(unittest.TestCase):
             "classname": CLASSNAME, "name": "test_otherMethod"
         })
         tree.write(p)
-        self.assertEqual(len(verify([p])), 13)
+        self.assertEqual(len(verify([p])), 16)
 
 
 def main() -> int:

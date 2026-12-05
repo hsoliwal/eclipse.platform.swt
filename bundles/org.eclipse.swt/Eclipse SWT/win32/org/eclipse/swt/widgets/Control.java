@@ -1314,15 +1314,24 @@ boolean usesCompositeBevelPainter () {
 
 /**
  * Sets the explicit Control overlay without discarding the previous bevel.
- * A top-level Shell refuses every relief except SWT.DEFAULT with
+ * A window that has a native caption, for example a Shell or a Decorations
+ * created with SWT.TITLE, refuses every relief except SWT.DEFAULT with
  * ERROR_NOT_IMPLEMENTED before any native change: its frame is the window
- * caption, and clearing WS_BORDER would remove the title bar.
+ * caption, and clearing WS_BORDER would remove the title bar. A captionless
+ * Shell or Decorations accepts every relief.
  */
 public void setBorderRelief (int relief) {
 	checkWidget ();
 	if (!NativeBorderRelief.isValid(relief)) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
-	if (relief != SWT.DEFAULT && this instanceof Shell) SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+	if (relief != SWT.DEFAULT && hasNativeCaption()) SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
 	setNativeBorderSelection(relief, savedCompositeBevel);
+}
+
+/* WS_CAPTION is WS_BORDER | WS_DLGFRAME. A window shows a title bar only when
+ * both bits are set, and the relief selection would clear WS_BORDER. The
+ * native style of the border handle decides, not the widget class. */
+private boolean hasNativeCaption () {
+	return (OS.GetWindowLong(borderHandle(), OS.GWL_STYLE) & OS.WS_CAPTION) == OS.WS_CAPTION;
 }
 
 /**
@@ -1431,6 +1440,10 @@ int getBorderWidthInPixels () {
         return getSystemMetrics(OS.SM_CXBORDER);
     }
     // Keep pre-existing WS_EX_WINDOWEDGE reporting unchanged unless explicitly opted in.
+    // SWT's own SHADOW_OUT selection now reserves WS_EX_CLIENTEDGE, so the branch above
+    // returns first. This branch stays for a window whose extended style was changed
+    // outside SWT after SHADOW_OUT: Windows keeps WINDOWEDGE on a window with a dialog
+    // or sizing frame, and the reported width must still match that native edge.
     if (nativeBorderRelief == SWT.SHADOW_OUT && (bits1 & OS.WS_EX_WINDOWEDGE) != 0) {
         return getSystemMetrics(OS.SM_CXEDGE);
     }
