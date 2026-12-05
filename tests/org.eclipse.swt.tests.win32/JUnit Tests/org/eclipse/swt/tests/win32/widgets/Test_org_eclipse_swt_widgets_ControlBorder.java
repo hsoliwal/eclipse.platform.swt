@@ -45,7 +45,9 @@ import org.junit.jupiter.api.Test;
  *
  * Screen readback needs an interactive, unobscured desktop. Without one,
  * GetPixel on the window DC returns CLR_INVALID; the print checks still run
- * and the test is then skipped by an assumption that names the cause.
+ * and the test is then skipped by an assumption that names the cause. The
+ * skip applies only when the control is visible and a reference pixel of the
+ * shell, outside the control, is unreadable too; otherwise the test fails.
  */
 @SuppressWarnings("restriction")
 public class Test_org_eclipse_swt_widgets_ControlBorder {
@@ -146,17 +148,32 @@ public class Test_org_eclipse_swt_widgets_ControlBorder {
 		while (display.readAndDispatch()) {
 			// flush pending paint messages
 		}
+		assertTrue(OS.IsWindowVisible(control.handle), "control must be visible before screen readback");
 		long dc = OS.GetWindowDC(control.handle);
 		assertTrue(dc != 0, "visible control must have a window DC");
 		try {
 			int top = OS.GetPixel(dc, width / 2, 0);
 			int bottom = OS.GetPixel(dc, width / 2, height - 1);
 			if (top == CLR_INVALID || bottom == CLR_INVALID) {
+				/* Environmental only if a pixel that does not depend on the control is unreadable too. */
+				assertEquals(CLR_INVALID, shellReferencePixel(), "control pixels are CLR_INVALID while"
+						+ " a shell pixel outside the control is readable: the control is hidden or clipped");
 				return null;
 			}
 			return new int[] {brightness(top), brightness(bottom)};
 		} finally {
 			OS.ReleaseDC(control.handle, dc);
+		}
+	}
+
+	/* A shell client pixel outside every fixture control; the controls start at (20, 20). */
+	private int shellReferencePixel() {
+		long dc = OS.GetDC(shell.handle);
+		assertTrue(dc != 0, "visible shell must have a client DC");
+		try {
+			return OS.GetPixel(dc, 4, 4);
+		} finally {
+			OS.ReleaseDC(shell.handle, dc);
 		}
 	}
 

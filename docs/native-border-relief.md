@@ -43,20 +43,21 @@ Invalid method values throw `ERROR_INVALID_ARGUMENT` before any native
 change, and a refused call leaves `getBorderRelief()`, `getStyle()`, the
 border width, bounds and client area unchanged. An unsupported platform/peer
 throws `ERROR_NOT_IMPLEMENTED` before changing the requested relief. On Win32
-a window with a native caption (`WS_CAPTION`, such as a captioned `Shell` or a
-child `Decorations` created with `SWT.TITLE`) is such a peer for every value
-except `SWT.DEFAULT`, through both `setBorderRelief` and `setBorderStyle`: its
-frame is the window caption, and clearing `WS_BORDER` would also clear
-`WS_CAPTION`. Its style, extended style and trim stay unchanged, and
-`SWT.DEFAULT` succeeds. A captionless `Shell` or `Decorations` accepts every
-value. Methods observe SWT
+a `Shell` or `Decorations` created with `SWT.TITLE`, and any other window with
+a native caption (`WS_CAPTION`), is such a peer for every value except
+`SWT.DEFAULT`, through both `setBorderRelief` and `setBorderStyle`: its frame
+is the window caption, and clearing `WS_BORDER` would also clear
+`WS_CAPTION`. The `SWT.TITLE` check also holds while `Shell.setFullScreen`
+has removed the caption. Its style, extended style and trim stay unchanged,
+and `SWT.DEFAULT` succeeds and never clears `WS_BORDER` while `WS_DLGFRAME`
+is set. A captionless `Shell` or `Decorations` accepts every value. Methods observe SWT
 UI-thread and disposal contracts. Restoring default is idempotent.
 
 ## Native backend
 
 | Backend | Native mechanism | Limit |
 | --- | --- | --- |
-| Win32 | Existing HWND and `OS.DrawEdge` JNI binding; preserve original extended edge bits; every visible relief reserves the `WS_EX_CLIENTEDGE` nonclient trim (Windows clears `WS_EX_WINDOWEDGE` on a child window without a dialog or sizing frame, so it is not used); sunken is the native client edge, and raised and etched are drawn over it with `DrawEdge` (`EDGE_RAISED`, `EDGE_ETCHED`, `EDGE_BUMP`) on screen and in `WM_PRINT`; use nonclient invalidation for visual transitions | Non-client raised and etched drawing requires the receiver's actual HWND to own its border, except on a direct `Composite`/`Canvas`; otherwise fail explicitly. A window with `WS_CAPTION` refuses every value except `SWT.DEFAULT` |
+| Win32 | Existing HWND and `OS.DrawEdge` JNI binding; preserve original extended edge bits; every visible relief reserves the `WS_EX_CLIENTEDGE` nonclient trim (Windows clears `WS_EX_WINDOWEDGE` on a child window without a dialog or sizing frame, so it is not used); sunken is the native client edge, and raised and etched are drawn over it with `DrawEdge` (`EDGE_RAISED`, `EDGE_ETCHED`, `EDGE_BUMP`) on screen and in `WM_PRINT`; use nonclient invalidation for visual transitions | Non-client raised and etched drawing requires the receiver's actual HWND to own its border, except on a direct `Composite`/`Canvas`; otherwise fail explicitly. A `Shell` or `Decorations` created with `SWT.TITLE`, or any window with `WS_CAPTION`, refuses every value except `SWT.DEFAULT`; `WS_BORDER` is never cleared while `WS_DLGFRAME` is set |
 | GTK3/4 | Existing `GtkCssProvider` binding, attached to the style context of the border-owning widget (`borderHandle()`, e.g. the `GtkScrolledWindow`) after any constructor `Group` shadow provider; CSS inset/outset/groove/ridge; Control-level trim reported as two pixels | GTK3/4 theme, zoom, padding, client allocation, and GTK4 4.10+ deprecated-style-context API require native pixel proofs |
 | Cocoa | Two-tone AppKit bands painted over the existing `NSScrollView` bezel after AppKit paints it; trim, client area and input unchanged | `SHADOW_NONE`, controls without a bezel scroll view, and etched styles on a bezel thinner than two points fail with `ERROR_NOT_IMPLEMENTED` |
 | Android/iOS preview | The existing peer draws two-tone relief through `MobilePlatform.setBorderRelief` (`AndroidPlatform.PeerView`, `SWTUIKitView`) | A transport without that operation keeps its default border and fails closed with `ERROR_NOT_IMPLEMENTED`; device evidence still pending |

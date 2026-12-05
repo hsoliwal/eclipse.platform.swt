@@ -1314,22 +1314,33 @@ boolean usesCompositeBevelPainter () {
 
 /**
  * Sets the explicit Control overlay without discarding the previous bevel.
- * A window that has a native caption, for example a Shell or a Decorations
- * created with SWT.TITLE, refuses every relief except SWT.DEFAULT with
- * ERROR_NOT_IMPLEMENTED before any native change: its frame is the window
- * caption, and clearing WS_BORDER would remove the title bar. A captionless
- * Shell or Decorations accepts every relief.
+ * A Shell or Decorations created with SWT.TITLE, and any other window that
+ * currently has a native caption, refuses every relief except SWT.DEFAULT
+ * with ERROR_NOT_IMPLEMENTED before any native change: its frame is the
+ * window caption, and clearing WS_BORDER would remove the title bar. The
+ * SWT.TITLE refusal also holds while Shell.setFullScreen(true) has removed
+ * the caption, because leaving full screen restores it. A captionless Shell
+ * or Decorations accepts every relief.
  */
 public void setBorderRelief (int relief) {
 	checkWidget ();
 	if (!NativeBorderRelief.isValid(relief)) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
-	if (relief != SWT.DEFAULT && hasNativeCaption()) SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+	if (relief != SWT.DEFAULT && (hasTitleStyle() || hasNativeCaption())) {
+		SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+	}
 	setNativeBorderSelection(relief, savedCompositeBevel);
 }
 
+/* The SWT.TITLE style bit survives Shell.setFullScreen, which removes and
+ * later restores WS_CAPTION at runtime; the native style alone would accept
+ * a relief while the caption is temporarily gone. */
+private boolean hasTitleStyle () {
+	return this instanceof Decorations && (style & SWT.TITLE) != 0;
+}
+
 /* WS_CAPTION is WS_BORDER | WS_DLGFRAME. A window shows a title bar only when
- * both bits are set, and the relief selection would clear WS_BORDER. The
- * native style of the border handle decides, not the widget class. */
+ * both bits are set, and the relief selection would clear WS_BORDER. This
+ * covers a caption that does not come from SWT.TITLE. */
 private boolean hasNativeCaption () {
 	return (OS.GetWindowLong(borderHandle(), OS.GWL_STYLE) & OS.WS_CAPTION) == OS.WS_CAPTION;
 }
@@ -1394,6 +1405,12 @@ private void setNativeBorderSelection (int relief, int bevel) {
 	int newEx = (nativeEx & ~mask) | selected;
 	int newStyle = (nativeStyle & ~OS.WS_BORDER)
 			| (original ? originalNativeBorderStyle : 0);
+	/* Never clear WS_BORDER while WS_DLGFRAME is set: together they are
+	 * WS_CAPTION, and a caption can return after the snapshot was taken, for
+	 * example when Shell.setFullScreen(false) restores it. Clearing WS_BORDER
+	 * then would remove the title bar. OS has no WS_DLGFRAME constant. */
+	int dialogFrame = OS.WS_CAPTION & ~OS.WS_BORDER;
+	if ((nativeStyle & dialogFrame) != 0) newStyle |= nativeStyle & OS.WS_BORDER;
 	/* WM_NCPAINT may be entered synchronously by SetWindowPos; install the
 	 * effective state before the native style change. */
 	nativeBorderRelief = relief;

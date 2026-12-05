@@ -36,13 +36,17 @@ These properties are independent from widget-level Group shadow styles.
   raised and etched paint uses the existing window's non-client paint path
   and the `WM_PRINT` path; no new HWND, JNI symbol or compositor is
   introduced. The original edge bits are restored by `SWT.DEFAULT`.
-  A window whose border handle has a native caption (`WS_CAPTION`, for
-  example a `Shell` or a child `Decorations` created with `SWT.TITLE`)
-  refuses every value except `SWT.DEFAULT` with `SWT.ERROR_NOT_IMPLEMENTED`
-  before any native change: its frame is the window caption, and clearing
-  `WS_BORDER` would also clear `WS_CAPTION`. The guard reads the native
-  style, not the widget class, so a captionless `Shell` or `Decorations`
-  (for example `SWT.NO_TRIM`) keeps accepting every relief.
+  A `Shell` or `Decorations` created with `SWT.TITLE`, and any other window
+  whose border handle has a native caption (`WS_CAPTION`), refuses every
+  value except `SWT.DEFAULT` with `SWT.ERROR_NOT_IMPLEMENTED` before any
+  native change: its frame is the window caption, and clearing `WS_BORDER`
+  would also clear `WS_CAPTION`. The `SWT.TITLE` check also holds while
+  `Shell.setFullScreen(true)` has removed the caption, because
+  `setFullScreen(false)` restores it. As defence in depth, the relief
+  selection never clears `WS_BORDER` while `WS_DLGFRAME` is set, so a
+  caption that returns after the relief snapshot survives `SWT.DEFAULT`. A
+  captionless `Shell` or `Decorations` (for example `SWT.NO_TRIM`) keeps
+  accepting every relief.
   A raised or etched relief is also refused with `SWT.ERROR_NOT_IMPLEMENTED`
   when the control's border handle is not its own handle, unless it is a
   direct `Composite` or `Canvas`. On Win32 this is a `Tree` once it has
@@ -272,17 +276,36 @@ created its header parent window) is refused with `SWT.ERROR_NOT_IMPLEMENTED`, a
 already was. Constructor SWT style bits, native HWND and JNI bindings are
 unchanged.
 
-A window whose border handle has `WS_CAPTION` refuses every relief except
+A `Shell` or `Decorations` created with `SWT.TITLE`, and any other window
+whose border handle has `WS_CAPTION`, refuses every relief except
 `SWT.DEFAULT` with `SWT.ERROR_NOT_IMPLEMENTED`, through both
 `setBorderRelief` and the `setBorderStyle` alias, before any native change.
-That covers a captioned `Shell` and a child `Decorations` created with
-`SWT.TITLE`. Such a window's frame is its caption: `WS_CAPTION` is
+Such a window's frame is its caption: `WS_CAPTION` is
 `WS_BORDER | WS_DLGFRAME`, and a ctypes probe showed that clearing
 `WS_BORDER` turned style `0x04cf0000` into `0x044f0000`, which removes the
-title bar. `SWT.DEFAULT` still succeeds on such a window. The guard tests
-the native style rather than the widget class, so a captionless `Shell` or
-`Decorations`, such as `new Shell(display, SWT.NO_TRIM | SWT.ON_TOP)`,
-keeps the relief behaviour it had before.
+title bar. `SWT.DEFAULT` still succeeds on such a window.
+
+The two checks do not depend on each other. SWT changes `WS_CAPTION` at
+runtime: `Shell.setFullScreen(true)` removes it and `setFullScreen(false)`
+restores it. A check of the native style alone would accept a relief while
+the caption is gone, store `WS_BORDER` as clear in the snapshot, and then
+let `SWT.DEFAULT` clear `WS_BORDER` after the caption came back, leaving only
+`WS_DLGFRAME` and no title bar. The `SWT.TITLE` style bit survives full
+screen, so that relief is refused. Independently, the relief selection never
+clears `WS_BORDER` while `WS_DLGFRAME` is set, which protects a caption that
+does not come from `SWT.TITLE`. A captionless `Shell` or `Decorations`, such
+as `new Shell(display, SWT.NO_TRIM | SWT.ON_TOP)`, keeps its relief behaviour
+as on master.
+
+Not covered yet: a relief set on a `Tree` before it creates its header
+parent window. For example, `setBorderRelief(SWT.SHADOW_OUT)` followed by
+`new TreeColumn(tree, SWT.NONE)`: `Tree.createParent` clears only
+`WS_BORDER` on the inner tree handle, so its `WS_EX_CLIENTEDGE` stays,
+`getBorderRelief()` still reports the relief, and `SWT.DEFAULT` then works on
+the header parent window only and never removes the inner client edge.
+Master behaves the same way for `SHADOW_IN` and the etched reliefs. A
+Win32 test pins this behaviour; a fix belongs in `Tree.createParent` and
+`Control`, without a new window.
 
 The client-edge ring that a raised or etched relief repaints is
 `SM_CXEDGE`/`SM_CYEDGE` wide at the control's zoom, while `DrawEdge` draws a
@@ -303,9 +326,10 @@ for raised relief on direct Composite/Canvas and on other native peers, with
 WINDOWEDGE clear and a non-zero border width; assert the raised direction of
 the printed ring and that the caller's HDC state is unchanged; assert that a
 captioned Shell or child Decorations refuses every non-default relief without
-changing its style, extended style, trim or caption, that a captionless Shell
-still accepts every relief, and that a Tree refuses raised relief only once it
-has a header parent window; verify inverse setter precedence; and exercise etched
+changing its style, extended style, trim or caption, also while full screen
+has removed the caption, and that `SWT.DEFAULT` keeps a restored caption;
+that a captionless Shell still accepts every relief, and that a Tree refuses
+raised relief only once it has a header parent window; verify inverse setter precedence; and exercise etched
 transitions/reset without falsely equating geometry assertions with
 screen-pixel proof. Native Win32 screenshots at multiple DPIs, dark/high-
 contrast themes, RTL, scrolling, printing and Maya compatibility remain
