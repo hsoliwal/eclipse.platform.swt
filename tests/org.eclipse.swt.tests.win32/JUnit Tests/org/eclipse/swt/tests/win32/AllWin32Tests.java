@@ -19,6 +19,7 @@ import org.eclipse.swt.tests.junit.SuiteResourceLeakCheck;
 import org.eclipse.swt.tests.win32.widgets.TestTableTooltip;
 import org.eclipse.swt.tests.win32.widgets.TestTreeColumn;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Composite;
+import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_ControlBorder;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Control_batch;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Display;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_DrawnRenderThread;
@@ -46,6 +47,7 @@ import org.junit.platform.suite.api.Suite;
 		Test_org_eclipse_swt_dnd_DND.class, //
 		Test_org_eclipse_swt_events_KeyEvent.class, //
 		Test_org_eclipse_swt_widgets_Composite.class, //
+		Test_org_eclipse_swt_widgets_ControlBorder.class, //
 		Test_org_eclipse_swt_widgets_Display.class, //
 		Test_org_eclipse_swt_widgets_Tree.class, //
 		TestTreeColumn.class, //

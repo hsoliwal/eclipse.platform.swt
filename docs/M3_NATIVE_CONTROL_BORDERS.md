@@ -25,12 +25,25 @@ These properties are independent from widget-level Group shadow styles.
 ## Implementation
 
 - **Win32:** save the native edge bits on the first override; preserve all
-  other extended style bits; select `WS_EX_CLIENTEDGE` for sunken and
-  `WS_EX_WINDOWEDGE` for raised; use the existing `DrawEdge` JNI binding
-  for the two etched styles. `SetWindowPos(SWP_FRAMECHANGED)` recalculates
-  native client geometry. The etched paint uses the existing window's
-  non-client paint path; no new HWND, JNI symbol or compositor is introduced.
-  The original edge bits are restored by `SWT.DEFAULT`.
+  other extended style bits; select `WS_EX_CLIENTEDGE` for all four visible
+  reliefs (sunken, raised and both etched). Sunken relief is the native
+  client edge itself. For raised and etched relief the existing `DrawEdge`
+  JNI binding repaints that same two-pixel ring with `EDGE_RAISED`,
+  `EDGE_ETCHED` or `EDGE_BUMP`. `WS_EX_WINDOWEDGE` is not used: Windows
+  recomputes it on every `SetWindowLong` and clears it on a child window
+  without a dialog or sizing frame, so it cannot carry a raised edge.
+  `SetWindowPos(SWP_FRAMECHANGED)` recalculates native client geometry. The
+  raised and etched paint uses the existing window's non-client paint path
+  and the `WM_PRINT` path; no new HWND, JNI symbol or compositor is
+  introduced. The original edge bits are restored by `SWT.DEFAULT`.
+  A top-level `Shell` refuses every value except `SWT.DEFAULT` with
+  `SWT.ERROR_NOT_IMPLEMENTED` before any native change: its frame is the
+  window caption, and clearing `WS_BORDER` would also clear `WS_CAPTION`.
+  A raised or etched relief is also refused with `SWT.ERROR_NOT_IMPLEMENTED`
+  when the control's border handle is not its own handle, unless it is a
+  direct `Composite` or `Canvas`. On Win32 this is a `Tree` once it has
+  created its header parent window, for example for columns or a visible
+  header.
 - **GTK3 / GTK4:** attach one per-Control CSS provider to its existing
   GtkStyleContext. Its declaration is inset/outset/groove/ridge/none
   respectively. This provider is **separate** from the already owned
@@ -114,8 +127,9 @@ No arbitrary mixed native/painted Z-order is claimed.
 
 ## Layout, ownership, and guarantees
 
-The Win32 branch uses the platform's own non-client geometry and
-`getBorderWidthInPixels()` now recognizes the raised extended edge.
+The Win32 branch uses the platform's own non-client geometry. Every visible
+relief reserves the client edge, so `getBorderWidthInPixels()` reports the
+client-edge width for raised relief as well.
 GTK asks the platform to recompute widget size after CSS changes; its SWT
 border-width getter reports the opt-in two-pixel CSS border. Platform-native
 layout and `computeTrim`/`getClientArea` parity **must still be measured**
@@ -169,17 +183,17 @@ merged Win32 compatibility contract (SWT #532):
 - Direct Win32 `Composite` and `Canvas` retain their original GDI
   `DrawEdge` painter; it reads the effective Control relief without calling
   a public getter during widget construction. All four visible variants
-  reserve `WS_EX_CLIENTEDGE` native trim; unrelated Control subclasses
-  retain their existing OS edge style handling.
+  reserve `WS_EX_CLIENTEDGE` native trim, for direct Composite/Canvas and
+  for every other Control.
 - `Control` alone captures the first `WS_BORDER` and extended
   `CLIENTEDGE`, `STATICEDGE`, and `WINDOWEDGE` bits. Setting the
   Composite bevel updates the fallback and clears the Control override;
   `setBorderRelief(SWT.SHADOW_NONE)` removes the visible native edge
   without discarding the stored bevel; `SWT.DEFAULT` restores that bevel,
   or the original constructor border when none was selected.
-- `Control.WM_NCPAINT` avoids a duplicate etched drawing after direct
-  Composite/Canvas GDI handling. Unrelated native Control subclasses
-  retain their Control-level etched path.
+- `Control.WM_NCPAINT` avoids a duplicate etched or raised drawing after
+  direct Composite/Canvas GDI handling. Unrelated native Control subclasses
+  use the Control-level etched and raised path.
 - On GTK3/GTK4 and Android/iOS, `setBevelBorder` is a compatibility alias
   of the already-implemented `Control.setBorderRelief`. A single GTK CSS
   provider or mobile view remains the rendering owner.
@@ -232,10 +246,34 @@ A direct `Composite` or `Canvas` has one GDI `DrawEdge` painter in
 `Composite.wmNCPaint`, which requires `WS_EX_CLIENTEDGE` non-client trim.
 The existing `Control.setBorderRelief(SWT.SHADOW_OUT)` originally selected
 `WS_EX_WINDOWEDGE` uniformly, preventing that painter from handling the
-outset case. For exact direct `Composite` or `Canvas`, select CLIENTEDGE
-for an explicit SHADOW_OUT; all other controls retain the existing WINDOWEDGE
-selection. Constructor SWT style bits, native HWND and JNI bindings are
+outset case. The first fix selected CLIENTEDGE only for an exact direct
+`Composite` or `Canvas` and kept WINDOWEDGE for all other controls.
+
+That WINDOWEDGE path did not work on a child window. Windows recomputes
+`WS_EX_WINDOWEDGE` on every `SetWindowLong` and clears it on a child window
+without a dialog or sizing frame. A ctypes probe on Windows 11 showed that
+`BUTTON`, `EDIT` and `STATIC` children all read the bit back as clear. A
+`BUTTON` or `STATIC` that had `WS_BORDER` lost its trim, going from (2,2) to
+(0,0), so SHADOW_OUT removed the frame instead of raising it.
+
+Every control now selects CLIENTEDGE for SHADOW_OUT. A direct `Composite` or
+`Canvas` paints it raised in `Composite.wmNCPaint`/`wmPrint`. Every other
+control paints it raised through the Control edge kernel in `WM_NCPAINT` and
+`WM_PRINT`, with `DrawEdge(EDGE_RAISED)` over the native client edge. That is
+the same path that already drew the two etched styles; a private
+`drawsControlEdge` predicate selects it for etched and raised relief. The
+kernel paints only the receiver's own HWND frame, so a raised relief on a
+control whose border handle is a different window (a `Tree` once it has
+created its header parent window) is refused with `SWT.ERROR_NOT_IMPLEMENTED`, as etched relief
+already was. Constructor SWT style bits, native HWND and JNI bindings are
 unchanged.
+
+A top-level `Shell` refuses every relief except `SWT.DEFAULT` with
+`SWT.ERROR_NOT_IMPLEMENTED`, through both `setBorderRelief` and the
+`setBorderStyle` alias, before any native change. A Shell's frame is its
+window caption: `WS_CAPTION` is `WS_BORDER | WS_DLGFRAME`, and a ctypes probe
+showed that clearing `WS_BORDER` turned style `0x04cf0000` into `0x044f0000`,
+which removes the title bar. `SWT.DEFAULT` still succeeds on a Shell.
 
 Two etched modes use the same extended Win32 frame bits but different
 `DrawEdge` flags. A client-only `InvalidateRect` does not guarantee a new
@@ -246,9 +284,12 @@ a no-op. Request layout if and only if the measured native border width
 changed, with original widget disposal checks preserved.
 
 Win32-specific regression coverage must assert native CLIENTEDGE selection
-for direct Composite/Canvas raised relief, preserve WINDOWEDGE selection
-for other native peers, verify inverse setter precedence, and exercise
-etched transitions/reset without falsely equating geometry assertions with
+for raised relief on direct Composite/Canvas and on other native peers, with
+WINDOWEDGE clear and a non-zero border width; assert the raised direction of
+the printed ring and that the caller's HDC state is unchanged; assert that a
+Shell refuses every non-default relief without changing its style, extended
+style, trim or caption; verify inverse setter precedence; and exercise etched
+transitions/reset without falsely equating geometry assertions with
 screen-pixel proof. Native Win32 screenshots at multiple DPIs, dark/high-
 contrast themes, RTL, scrolling, printing and Maya compatibility remain
 release gates and must not be claimed from static inspection alone.

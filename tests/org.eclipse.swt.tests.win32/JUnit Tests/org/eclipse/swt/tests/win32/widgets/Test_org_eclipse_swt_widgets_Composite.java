@@ -13,10 +13,13 @@
  *******************************************************************************/
 package org.eclipse.swt.tests.win32.widgets;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.SWTError;
 import org.eclipse.swt.graphics.FontData;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
@@ -164,25 +167,145 @@ public class Test_org_eclipse_swt_widgets_Composite {
 		}
 	}
 
+	/**
+	 * Windows clears WS_EX_WINDOWEDGE on a child HWND without a dialog or
+	 * sizing frame, so raised relief on a control other than a direct
+	 * Composite/Canvas reserves the CLIENTEDGE ring and the Control edge
+	 * kernel repaints it with EDGE_RAISED. DEFAULT restores the original bits.
+	 */
 	@Test
-	public void test_nativeOtherControlOutsetKeepsWindowEdge() {
+	public void test_nativeOtherControlOutsetUsesClientEdgeAndRaisedEdge() {
 		Button button = new Button(shell, SWT.PUSH);
 		try {
-			button.setSize(96, 36);
-			int originalExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
-			button.setBorderRelief(SWT.SHADOW_OUT);
-			int raisedExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
-			assertTrue((raisedExStyle & OS.WS_EX_WINDOWEDGE) != 0,
-					"Non-Composite HWND must retain its original WINDOWEDGE path");
-			assertEquals(0, raisedExStyle & OS.WS_EX_CLIENTEDGE,
-					"Only exact direct Composite/Canvas use the GDI CLIENTEDGE painter");
-			button.setBorderRelief(SWT.DEFAULT);
+			button.setBounds(10, 10, 96, 36);
+			shell.setSize(240, 160);
+			shell.open();
 			int edgeMask = OS.WS_EX_CLIENTEDGE | OS.WS_EX_STATICEDGE | OS.WS_EX_WINDOWEDGE;
+			int originalExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
+			int originalStyle = OS.GetWindowLong(button.handle, OS.GWL_STYLE);
+			int originalWidth = button.getBorderWidth();
+			button.setBorderRelief(SWT.SHADOW_OUT);
+			assertEquals(SWT.SHADOW_OUT, button.getBorderRelief());
+			int raisedExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
+			assertTrue((raisedExStyle & OS.WS_EX_CLIENTEDGE) != 0,
+					"Raised relief must reserve the native CLIENTEDGE ring");
+			assertEquals(0, raisedExStyle & OS.WS_EX_WINDOWEDGE,
+					"A child HWND cannot hold WINDOWEDGE; it must not be selected");
+			assertTrue(button.getBorderWidth() > 0, "Raised relief needs native trim");
+
+			RECT rect = new RECT();
+			assertTrue(OS.GetWindowRect(button.handle, rect));
+			int width = rect.right - rect.left, height = rect.bottom - rect.top;
+			assertTrue(width > 8 && height > 8);
+			Image image = new Image(display, width + 8, height + 8);
+			GC gc = new GC(image);
+			try {
+				gc.setBackground(display.getSystemColor(SWT.COLOR_MAGENTA));
+				gc.fillRectangle(image.getBounds());
+				int centerX = width / 2, centerY = height / 2;
+				int clientBefore = OS.GetPixel(gc.handle, centerX, centerY);
+				int outsideBefore = OS.GetPixel(gc.handle, width + 4, height + 4);
+				assertTrue(clientBefore != -1 && outsideBefore != -1);
+				var clipBefore = gc.getClipping();
+				RECT clipBoxBefore = new RECT();
+				int complexityBefore = OS.GetClipBox(gc.handle, clipBoxBefore);
+				OS.SendMessage(button.handle, OS.WM_PRINT, gc.handle, OS.PRF_NONCLIENT);
+				assertEquals(clipBefore, gc.getClipping(), "WM_PRINT changed the caller clip");
+				RECT clipBoxAfter = new RECT();
+				assertEquals(complexityBefore, OS.GetClipBox(gc.handle, clipBoxAfter),
+						"WM_PRINT must restore the caller's native clipping region");
+				assertArrayEquals(
+						new int[] {clipBoxBefore.left, clipBoxBefore.top, clipBoxBefore.right, clipBoxBefore.bottom},
+						new int[] {clipBoxAfter.left, clipBoxAfter.top, clipBoxAfter.right, clipBoxAfter.bottom},
+						"WM_PRINT must restore the caller's native clip box");
+				assertEquals(clientBefore, OS.GetPixel(gc.handle, centerX, centerY),
+						"Raised relief must not paint into client pixels");
+				assertEquals(outsideBefore, OS.GetPixel(gc.handle, width + 4, height + 4),
+						"Raised relief must not paint outside the native frame");
+				int top = brightness(OS.GetPixel(gc.handle, centerX, 0));
+				int bottom = brightness(OS.GetPixel(gc.handle, centerX, height - 1));
+				assertTrue(top > bottom,
+						"Raised WM_PRINT ring must be lighter at the top than at the bottom");
+			} finally {
+				gc.dispose();
+				image.dispose();
+			}
+
+			button.setBorderRelief(SWT.DEFAULT);
+			assertEquals(SWT.DEFAULT, button.getBorderRelief());
 			assertEquals(originalExStyle & edgeMask,
 					OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE) & edgeMask);
+			assertEquals(originalStyle & OS.WS_BORDER,
+					OS.GetWindowLong(button.handle, OS.GWL_STYLE) & OS.WS_BORDER);
+			assertEquals(originalWidth, button.getBorderWidth());
 		} finally {
 			button.dispose();
 		}
+	}
+
+	/**
+	 * A top-level Shell's frame is its caption; WS_CAPTION includes WS_BORDER.
+	 * Every relief except DEFAULT is refused with ERROR_NOT_IMPLEMENTED before
+	 * any native change, through both the relief API and its alias.
+	 */
+	@Test
+	public void test_nativeShellReliefRefusedBeforeNativeChange() {
+		Shell topLevel = new Shell(display, SWT.SHELL_TRIM);
+		Shell dialog = new Shell(shell, SWT.DIALOG_TRIM);
+		try {
+			for (Shell target : new Shell[] {topLevel, dialog}) {
+				target.setSize(240, 160);
+				target.open();
+				int style = OS.GetWindowLong(target.handle, OS.GWL_STYLE);
+				int exStyle = OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE);
+				assertEquals(OS.WS_CAPTION, style & OS.WS_CAPTION, "Fixture shell needs a native caption");
+				int[] trim = nativeTrim(target);
+				var bounds = target.getBounds();
+				var client = target.getClientArea();
+				for (int relief : new int[] {SWT.SHADOW_NONE, SWT.SHADOW_IN, SWT.SHADOW_OUT,
+						SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT}) {
+					for (boolean alias : new boolean[] {false, true}) {
+						SWTError error = assertThrows(SWTError.class, () -> {
+							if (alias) {
+								target.setBorderStyle(relief);
+							} else {
+								target.setBorderRelief(relief);
+							}
+						});
+						assertEquals(SWT.ERROR_NOT_IMPLEMENTED, error.code);
+						assertEquals(SWT.DEFAULT, target.getBorderRelief());
+						assertEquals(SWT.DEFAULT, target.getBorderStyle());
+						assertEquals(style, OS.GetWindowLong(target.handle, OS.GWL_STYLE),
+								"Refused relief must not change the native style");
+						assertEquals(exStyle, OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE),
+								"Refused relief must not change the native extended style");
+						assertArrayEquals(trim, nativeTrim(target), "Refused relief must not change the trim");
+						assertEquals(bounds, target.getBounds());
+						assertEquals(client, target.getClientArea());
+					}
+				}
+				target.setBorderRelief(SWT.DEFAULT);
+				target.setBorderStyle(SWT.DEFAULT);
+				assertEquals(SWT.DEFAULT, target.getBorderRelief());
+				assertEquals(style, OS.GetWindowLong(target.handle, OS.GWL_STYLE));
+				assertEquals(exStyle, OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE));
+				assertArrayEquals(trim, nativeTrim(target));
+			}
+		} finally {
+			dialog.dispose();
+			topLevel.dispose();
+		}
+	}
+
+	private static int[] nativeTrim(Control control) {
+		RECT window = new RECT();
+		RECT client = new RECT();
+		assertTrue(OS.GetWindowRect(control.handle, window));
+		assertTrue(OS.GetClientRect(control.handle, client));
+		return new int[] {
+				(window.right - window.left) - (client.right - client.left),
+				(window.bottom - window.top) - (client.bottom - client.top)
+		};
 	}
 
 
