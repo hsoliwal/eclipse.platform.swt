@@ -84,6 +84,7 @@ import org.junit.platform.suite.api.Suite;
 		Test_org_eclipse_swt_widgets_ColorDialog.class, //
 		Test_org_eclipse_swt_widgets_Combo.class, //
 		Test_org_eclipse_swt_widgets_Composite.class, //
+		Test_org_eclipse_swt_widgets_ControlBorderBevel.class, //
 		Test_org_eclipse_swt_widgets_ControlBorderRelief.class, //
 		Test_org_eclipse_swt_widgets_CoolBar.class, //
 		// Failing test: Test_org_eclipse_swt_widgets_CoolItem.class, //

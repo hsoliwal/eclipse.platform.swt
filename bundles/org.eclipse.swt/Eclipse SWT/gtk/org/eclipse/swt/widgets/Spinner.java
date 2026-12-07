@@ -458,6 +458,12 @@ long borderHandle () {
 	return handle;
 }
 
+/* Control.setBorderBevel restyles the GtkSpinButton entry frame. */
+@Override
+long borderBevelHandle () {
+	return handle;
+}
+
 /**
  * Returns the amount that the receiver's value will be
  * modified by when the up/down arrows are pressed.

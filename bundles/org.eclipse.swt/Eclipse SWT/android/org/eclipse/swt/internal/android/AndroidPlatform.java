@@ -314,6 +314,21 @@ public final class AndroidPlatform implements MobilePlatform {
 			return null;
 		});
 	}
+	@Override public void setBorderBevel(long peer, int bevel) {
+		checkThread();
+		if (bevel != SWT.DEFAULT && bevel != SWT.SHADOW_IN && bevel != SWT.SHADOW_OUT)
+			throw new UnsupportedOperationException("This native border supports inset and outset only");
+		ui(() -> {
+			PeerView view = controls.get(peer);
+			if (bevel != SWT.DEFAULT && view.borderWidth() == 0)
+				throw new UnsupportedOperationException("Control has no native border");
+			if (view.borderBevel != bevel) {
+				view.borderBevel = bevel;
+				view.invalidate();
+			}
+			return null;
+		});
+	}
 	@Override public void setEnabled(long peer, boolean value) {
 		checkThread();
 		ui(() -> {
@@ -485,6 +500,7 @@ public final class AndroidPlatform implements MobilePlatform {
 		final long parent;
 		int logicalX, logicalY, logicalWidth, logicalHeight;
 		int borderRelief = SWT.DEFAULT;
+		int borderBevel = SWT.DEFAULT;
 		int role, accessibleState;
 		boolean fillViewport;
 		Bitmap front;
@@ -665,6 +681,15 @@ public final class AndroidPlatform implements MobilePlatform {
 						paintReliefRing(canvas, step, Math.max(1, physical(2) - step),
 								(raised ^ etched) ? light : dark, (raised ^ etched) ? dark : light);
 					}
+				}
+				if (borderBevel != SWT.DEFAULT) {
+					// Control.setBorderBevel is drawn last, over the whole existing border.
+					borderPaint.setColor(borderBevel == SWT.SHADOW_OUT ? 0xffffffff : 0xff808080);
+					canvas.drawRect(0, 0, getWidth(), top, borderPaint);
+					canvas.drawRect(0, top, left, bottom, borderPaint);
+					borderPaint.setColor(borderBevel == SWT.SHADOW_IN ? 0xffffffff : 0xff808080);
+					canvas.drawRect(0, bottom, getWidth(), getHeight(), borderPaint);
+					canvas.drawRect(right, top, getWidth(), bottom, borderPaint);
 				}
 			}
 			if (right > left && bottom > top && front != null && !front.isRecycled())

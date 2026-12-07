@@ -276,6 +276,12 @@ long borderHandle () {
     return scrolledHandle != 0 ? scrolledHandle : super.borderHandle();
 }
 
+/* Control.setBorderBevel restyles only an existing GtkScrolledWindow frame. */
+@Override
+long borderBevelHandle () {
+	return scrolledHandle;
+}
+
 /**
  * Returns a rectangle which describes the area of the
  * receiver which is capable of displaying data (that is,

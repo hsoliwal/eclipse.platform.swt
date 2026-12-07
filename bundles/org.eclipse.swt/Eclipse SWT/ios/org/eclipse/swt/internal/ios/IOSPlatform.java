@@ -97,6 +97,7 @@ public final class IOSPlatform implements MobilePlatform {
 	@Override public void setVisible(long peer, boolean visible) { check(); OS.setVisible(peer, visible); }
 	@Override public void setEnabled(long peer, boolean enabled) { check(); OS.setEnabled(peer, enabled); }
 	@Override public void setBorderRelief(long peer, int relief) { check(); OS.setBorderRelief(peer, relief); }
+	@Override public void setBorderBevel(long peer, int bevel) { check(); OS.setBorderBevel(peer, bevel); }
 	@Override public void textContent(long peer, String text, int selectionStart,
 			int selectionEnd, boolean editable, int limit, String hint) {
 		check();

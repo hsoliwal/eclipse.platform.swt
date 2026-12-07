@@ -43,6 +43,8 @@ final class ContractPlatform implements MobilePlatform {
 	int createdImages, disposedImages, peakImages, imageDraws, presentations;
 	/** Deterministic transport failure, used to prove renderer cleanup paths. */
 	boolean failNextImageDraw;
+	boolean borderBevelsSupported, failNextBorderBevelChange;
+	int borderBevelAttempts, borderBevelChanges;
 	boolean reportFocusChanges, queueNativeFocusAcknowledgements, rejectFocusRequests;
 	long focusedPeer, nativeFocusAfterRequest;
 	/** Whether this transport moves pixels inside an image (Graphics.copyArea), and how often it did. */
@@ -54,6 +56,7 @@ final class ContractPlatform implements MobilePlatform {
 		long parent;
 		int kind,x,y,width,height,selectionStart,selectionEnd,textLimit=Integer.MAX_VALUE;
 		int borderRelief=SWT.DEFAULT;
+		int borderBevel=SWT.DEFAULT;
 		boolean enabled=true,visible,editable=true;
 		String title,label,text="",hint="";
 		int role,state; int[] frame;
@@ -78,6 +81,12 @@ final class ContractPlatform implements MobilePlatform {
 		if(refuseBorderRelief&&relief!=SWT.DEFAULT)
 			throw new UnsupportedOperationException("Native border relief unavailable on this mobile transport");
 		peer(id).borderRelief=relief;
+	}
+	@Override public void setBorderBevel(long id,int bevel){
+		Peer p=peer(id);borderBevelAttempts++;
+		if(!borderBevelsSupported){MobilePlatform.super.setBorderBevel(id,bevel);return;}
+		if(failNextBorderBevelChange){failNextBorderBevelChange=false;throw new IllegalStateException("Injected native border failure");}
+		p.borderBevel=bevel;borderBevelChanges++;
 	}
 	@Override public void setTitle(long id,String title){peer(id).title=title;}
 	@Override public String getClipboardText(){check();return clipboard;}

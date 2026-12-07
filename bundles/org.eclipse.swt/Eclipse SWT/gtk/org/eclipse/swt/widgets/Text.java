@@ -978,6 +978,12 @@ long borderHandle () {
 	return (style & SWT.MULTI) != 0 ? super.borderHandle () : handle;
 }
 
+/* Control.setBorderBevel: multi-line Text keeps the Scrollable frame owner. */
+@Override
+long borderBevelHandle () {
+	return (style & SWT.MULTI) != 0 ? super.borderBevelHandle () : handle;
+}
+
 /**
  * Returns the line number of the caret.
  * <p>

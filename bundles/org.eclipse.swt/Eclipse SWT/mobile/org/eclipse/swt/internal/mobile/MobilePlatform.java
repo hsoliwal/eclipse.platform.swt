@@ -72,6 +72,16 @@ public interface MobilePlatform {
 	default void setBorderRelief(long peer, int relief) {
 		if (relief != SWT.DEFAULT) throw new UnsupportedOperationException("Native border relief unavailable on this mobile transport");
 	}
+	/**
+	 * Changes only an existing native border's appearance (Control.setBorderBevel).
+	 * A successful call must preserve the native view, content bounds and event
+	 * coordinates. Older transports retain their default appearance and refuse
+	 * an explicit appearance.
+	 */
+	default void setBorderBevel(long peer, int bevel) {
+		if (bevel != SWT.DEFAULT)
+			throw new UnsupportedOperationException("Native border bevels are not implemented by this transport");
+	}
 	void setTitle(long peer, String title);
 	/** Real system clipboard text, read only on the SWT Display thread. */
 	default String getClipboardText() {

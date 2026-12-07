@@ -183,6 +183,13 @@ void deregister () {
     }
 }
 
+/* Control.setBorderBevel is drawn after AppKit and Control's relief painter. */
+@Override
+void drawRect (long id, long sel, NSRect rect) {
+	super.drawRect(id, sel, rect);
+	drawBorderBevel(id);
+}
+
 /**
  * Returns a rectangle which describes the area of the
  * receiver which is capable of displaying data (that is,

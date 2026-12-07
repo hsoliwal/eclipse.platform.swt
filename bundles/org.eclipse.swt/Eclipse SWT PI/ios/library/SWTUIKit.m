@@ -359,12 +359,35 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 	CGContextRestoreGState(context);
 }
 
+/* Control.setBorderBevel: inset/outset bands over the whole existing border,
+ * drawn after swtDrawBorder; never changes the border width or client. */
+static void swtDrawBorderBevel(CGContextRef context, CGRect bounds, jint style, jint relief, jint bevel) {
+	if (bevel == SWT(DEFAULT)) return;
+	CGFloat border = swtBorderWidth(style, relief), width = bounds.size.width, height = bounds.size.height;
+	if (border == 0 || width <= 0 || height <= 0) return;
+	CGFloat top = MIN(border, height), bottom = MAX(top, height - border);
+	CGFloat left = MIN(border, width), right = MAX(left, width - border);
+	CGContextSaveGState(context);
+	CGContextTranslateCTM(context, bounds.origin.x, bounds.origin.y);
+	CGContextSetShouldAntialias(context, NO);
+	CGFloat leading = bevel == SWT(SHADOW_OUT) ? 1 : 128 / 255.0;
+	CGFloat trailing = bevel == SWT(SHADOW_IN) ? 1 : 128 / 255.0;
+	CGContextSetRGBFillColor(context, leading, leading, leading, 1);
+	CGContextFillRect(context, CGRectMake(0, 0, width, top));
+	CGContextFillRect(context, CGRectMake(0, top, left, bottom - top));
+	CGContextSetRGBFillColor(context, trailing, trailing, trailing, 1);
+	CGContextFillRect(context, CGRectMake(0, bottom, width, height - bottom));
+	CGContextFillRect(context, CGRectMake(right, top, width - right, bottom - top));
+	CGContextRestoreGState(context);
+}
+
 @interface SWTUIKitView : UIView <UITextFieldDelegate, UITextViewDelegate>
 @property(nonatomic) jlong peer;
 @property(nonatomic) jlong owner;
 @property(nonatomic) jint kind;
 @property(nonatomic) jint style;
 @property(nonatomic) jint borderRelief;
+@property(nonatomic) jint borderBevel;
 @property(nonatomic) jint accessibilityRole;
 @property(nonatomic, strong) UIView *clientView;
 @property(nonatomic, strong) UIView *nativeEditor;
@@ -386,6 +409,7 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 		self.multipleTouchEnabled = YES;
 		self.enabled = YES;
 		self.borderRelief = SWT(DEFAULT);
+		self.borderBevel = SWT(DEFAULT);
 		self.hidden = YES;
 		_clientView = [[UIView alloc] initWithFrame:self.bounds];
 		_clientView.clipsToBounds = YES;
@@ -498,6 +522,7 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 	if (_disposed) return;
 	CGContextRef gc = UIGraphicsGetCurrentContext();
 	swtDrawBorder(gc, self.bounds, _style, _borderRelief);
+	swtDrawBorderBevel(gc, self.bounds, _style, _borderRelief, _borderBevel);
 	CGRect client = swtClientBounds(self.bounds, _style, _borderRelief);
 	if (_snapshot == NULL || CGRectIsEmpty(client)) return;
 	CGContextSaveGState(gc);
@@ -883,6 +908,25 @@ JNIEXPORT void JNICALL JNI(setBorderRelief)(JNI_ARGS, jlong peer, jint relief) {
 			[view setNeedsLayout];
 			[view setNeedsDisplay];
 		});
+	}
+}
+JNIEXPORT void JNICALL JNI(setBorderBevel)(JNI_ARGS, jlong peer, jint bevel) {
+	@autoreleasepool {
+		if (!swtOnDisplayThread(env)) return;
+		if (bevel != SWT(DEFAULT) && bevel != SWT(SHADOW_IN) && bevel != SWT(SHADOW_OUT)) {
+			swtThrow(env, "java/lang/UnsupportedOperationException", "This native border supports inset and outset only");
+			return;
+		}
+		__block BOOL supported = NO;
+		if (!swtUI(env, ^{
+			SWTUIKitView *view = swtView(peer);
+			supported = bevel == SWT(DEFAULT) || swtBorderWidth(view.style, view.borderRelief) != 0;
+			if (supported && view.borderBevel != bevel) {
+				view.borderBevel = bevel;
+				[view setNeedsDisplay];
+			}
+		})) return;
+		if (!supported) swtThrow(env, "java/lang/UnsupportedOperationException", "Control has no native border");
 	}
 }
 
@@ -1564,6 +1608,7 @@ static JNINativeMethod swtMethods[] = {
 	{"setVisible", "(JZ)V", (void *)JNI(setVisible)},
 	{"setEnabled", "(JZ)V", (void *)JNI(setEnabled)},
 	{"setBorderRelief", "(JI)V", (void *)JNI(setBorderRelief)},
+	{"setBorderBevel", "(JI)V", (void *)JNI(setBorderBevel)},
 	{"setTitle", "(JLjava/lang/String;)V", (void *)JNI(setTitle)},
 	{"textContent", "(JLjava/lang/String;IIZILjava/lang/String;)V", (void *)JNI(textContent)},
 	{"getClipboardText", "()Ljava/lang/String;", (void *)JNI(getClipboardText)},

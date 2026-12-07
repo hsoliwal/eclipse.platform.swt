@@ -2131,6 +2131,8 @@ private void drawNativeBevelRing (long hwnd, long hDC, int edge) {
  */
 @Override
 LRESULT wmPrint (long hwnd, long wParam, long lParam) {
+	/* An explicit Control.setBorderBevel appearance prints through Control. */
+	if (borderBevel != SWT.DEFAULT) return super.wmPrint (hwnd, wParam, lParam);
 	int edge = nativeBevelEdge ();
 	if (edge == 0 || (lParam & OS.PRF_NONCLIENT) == 0 || hwnd != borderHandle ()
 			|| (OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) == 0) {

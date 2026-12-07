@@ -1104,6 +1104,8 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 @Override
 LRESULT wmPrint (long hwnd, long wParam, long lParam) {
 	if (nativeBorderReliefForPaint () != SWT.DEFAULT) return super.wmPrint (hwnd, wParam, lParam);
+	/* An explicit Control.setBorderBevel appearance owns the frame as well. */
+	if (borderBevel != SWT.DEFAULT) return super.wmPrint (hwnd, wParam, lParam);
 	if ((lParam & OS.PRF_NONCLIENT) == 0 || !useCustomColors () || (OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) == 0) {
 		return super.wmPrint (hwnd, wParam, lParam);
 	}

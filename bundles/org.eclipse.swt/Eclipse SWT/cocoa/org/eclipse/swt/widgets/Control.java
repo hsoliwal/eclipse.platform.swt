@@ -83,6 +83,9 @@ public abstract class Control extends Widget implements Drawable {
 	private int nativeBorderRelief = SWT.DEFAULT;
 	/* Native NSScrollView bezel trim, in Cocoa points. */
 	private double nativeBorderInsetX, nativeBorderInsetY;
+	/* Control.setBorderBevel: appearance over the same bezel, with its own state. */
+	private int borderBevel = SWT.DEFAULT;
+	private double borderBevelInsetX, borderBevelInsetY;
 
 	final static int CLIPPING = 1 << 10;
 	final static int VISIBLE_REGION = 1 << 12;
@@ -1353,6 +1356,48 @@ private static void fillNativeReliefBand(NSRect edge, double x, double y, double
 	NSBezierPath.fillRect(edge);
 }
 
+/* Control.setBorderBevel painter. Scrollable.drawRect calls it after AppKit
+ * and the relief painter above, so an explicit appearance is drawn last. */
+void drawBorderBevel (long id) {
+	if (isDisposed() || borderBevel == SWT.DEFAULT || !isDrawing()) return;
+	if (!(this instanceof Scrollable scrollable) || scrollable.scrollView == null
+			|| id != scrollable.scrollView.id) return;
+	NSGraphicsContext context = NSGraphicsContext.currentContext();
+	if (context == null) return;
+	NSScrollView frame = scrollable.scrollView;
+	NSRect bounds = frame.bounds();
+	if (bounds.width <= 0 || bounds.height <= 0) return;
+	/* The existing native bezel keeps ownership of layout and input. Replace
+	 * only its painted bands after AppKit has painted the same native peer. */
+	context.saveGraphicsState();
+	try {
+		setClipRegion(frame);
+		context.setShouldAntialias(false);
+		boolean inset = borderBevel == SWT.SHADOW_IN || borderBevel == SWT.SHADOW_ETCHED_IN;
+		int rings = borderBevel == SWT.SHADOW_ETCHED_IN || borderBevel == SWT.SHADOW_ETCHED_OUT ? 2 : 1;
+		double insetX = Math.min(borderBevelInsetX, bounds.width / 2);
+		double insetY = Math.min(borderBevelInsetY, bounds.height / 2);
+		boolean flipped = frame.isFlipped();
+		NSColor highlight = NSColor.controlHighlightColor(), shadow = NSColor.controlShadowColor();
+		for (int ring = 0; ring < rings; ring++) {
+			double x = bounds.x + ring * insetX / rings, y = bounds.y + ring * insetY / rings;
+			double width = bounds.width - 2 * ring * insetX / rings;
+			double height = bounds.height - 2 * ring * insetY / rings;
+			double horizontal = insetX / rings, vertical = insetY / rings;
+			NSRect edge = new NSRect();
+			(inset ? shadow : highlight).setFill();
+			fillNativeReliefBand(edge, x, flipped ? y : y + height - vertical, width, vertical);
+			fillNativeReliefBand(edge, x, y + vertical, horizontal, height - 2 * vertical);
+			(inset ? highlight : shadow).setFill();
+			fillNativeReliefBand(edge, x, flipped ? y + height - vertical : y, width, vertical);
+			fillNativeReliefBand(edge, x + width - horizontal, y + vertical, horizontal, height - 2 * vertical);
+			inset = !inset;
+		}
+	} finally {
+		context.restoreGraphicsState();
+	}
+}
+
 
 @Override
 void drawWidget (long id, NSGraphicsContext context, NSRect rect) {
@@ -1837,6 +1882,82 @@ public int getBorderStyle () {
  */
 public void setBorderStyle (int style) {
 	setBorderRelief (style);
+}
+
+/**
+ * Returns the independently selected appearance of the receiver's existing
+ * native border, or {@link SWT#DEFAULT} when the original appearance and any
+ * relief selected with {@link #setBorderRelief(int)} are shown.
+ *
+ * @return the border appearance
+ * @exception SWTException <ul>
+ * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
+ * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
+ * </ul>
+ * @see #setBorderBevel(int)
+ * @since 3.138
+ */
+public int getBorderBevel() {
+	checkWidget();
+	return borderBevel;
+}
+
+/**
+ * Changes the appearance of the receiver's existing {@link SWT#BORDER}.
+ * The native control, border width, client area and input coordinates are
+ * preserved. The argument is independent of the constructor's style bits.
+ * {@link SWT#DEFAULT} restores the original appearance, including any relief
+ * selected with {@link #setBorderRelief(int)}; an explicit appearance is drawn
+ * over that relief. This property never removes a border, so
+ * {@link SWT#SHADOW_NONE} is not a permitted value.
+ * <p>
+ * On Cocoa, this operation requires an existing native scroll-view bezel.
+ * Etched appearances require at least two points of existing border on each
+ * side. Every <code>Shell</code> and every other native frame type, including
+ * single-line text field frames, is not supported by this operation.
+ * </p><p>
+ * For the native relief itself, see {@link #setBorderStyle(int)} and
+ * {@link #setBorderRelief(int)}.
+ * </p>
+ *
+ * @param bevel DEFAULT, SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN or SHADOW_ETCHED_OUT
+ * @exception IllegalArgumentException <ul>
+ * <li>ERROR_INVALID_ARGUMENT - if the value is not a permitted appearance</li>
+ * </ul>
+ * @exception SWTException <ul>
+ * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
+ * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
+ * </ul>
+ * @exception SWTError <ul>
+ * <li>ERROR_NOT_IMPLEMENTED - if this control has no supported native border</li>
+ * </ul>
+ * @see #getBorderBevel()
+ * @see #setBorderStyle(int)
+ * @see #setBorderRelief(int)
+ * @since 3.138
+ */
+public void setBorderBevel(int bevel) {
+	checkWidget();
+	switch (bevel) {
+		case SWT.DEFAULT, SWT.SHADOW_IN, SWT.SHADOW_OUT,
+				SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT -> { }
+		default -> error(SWT.ERROR_INVALID_ARGUMENT);
+	}
+	if (bevel == borderBevel) return;
+	if (!hasBorder() || !(this instanceof Scrollable) || this instanceof Shell) error(SWT.ERROR_NOT_IMPLEMENTED);
+	NSScrollView frame = ((Scrollable)this).scrollView;
+	if (frame == null || frame.borderType() != OS.NSBezelBorder) error(SWT.ERROR_NOT_IMPLEMENTED);
+	NSSize client = new NSSize();
+	client.width = client.height = 100;
+	NSSize outer = NSScrollView.frameSizeForContentSize(client, false, false, OS.NSBezelBorder);
+	double insetX = (outer.width - client.width) / 2, insetY = (outer.height - client.height) / 2;
+	if (bevel != SWT.DEFAULT && (insetX <= 0 || insetY <= 0
+			|| (bevel == SWT.SHADOW_ETCHED_IN || bevel == SWT.SHADOW_ETCHED_OUT)
+					&& (insetX < 2 || insetY < 2))) error(SWT.ERROR_NOT_IMPLEMENTED);
+	frame.setNeedsDisplay(true);
+	borderBevelInsetX = insetX;
+	borderBevelInsetY = insetY;
+	borderBevel = bevel;
 }
 
 
