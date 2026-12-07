@@ -26,7 +26,7 @@ import org.eclipse.swt.internal.win32.*;
  * of containing other controls.
  * <dl>
  * <dt><b>Styles:</b></dt>
- * <dd>NO_BACKGROUND, NO_FOCUS, NO_MERGE_PAINTS, NO_REDRAW_RESIZE, NO_RADIO_GROUP, EMBEDDED, DOUBLE_BUFFERED; SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN, SHADOW_ETCHED_OUT (native Win32 bezel hints for direct Composite and Canvas)</dd>
+ * <dd>NO_BACKGROUND, NO_FOCUS, NO_MERGE_PAINTS, NO_REDRAW_RESIZE, NO_RADIO_GROUP, EMBEDDED, DOUBLE_BUFFERED</dd>
  * <dt><b>Events:</b></dt>
  * <dd>(none)</dd>
  * </dl>
@@ -41,6 +41,10 @@ import org.eclipse.swt.internal.win32.*;
  * same value as <code>EMBEDDED</code> which is used to embed widgets from other
  * widget toolkits into SWT.  On some operating systems (GTK), this may cause
  * the children of this composite to be obscured.
+ * </p><p>
+ * Note: Constructor style bits never select a native bevel. On Win32 a direct
+ * <code>Composite</code> or <code>Canvas</code> selects its bevel only through
+ * {@link #setBevelBorder(int)} or {@link Control#setBorderRelief(int)}.
  * </p><p>
  * This class may be subclassed by custom control implementors
  * who are building controls that are constructed from aggregates

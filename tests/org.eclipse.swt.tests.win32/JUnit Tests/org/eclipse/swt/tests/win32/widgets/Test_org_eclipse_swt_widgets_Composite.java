@@ -13,10 +13,14 @@
  *******************************************************************************/
 package org.eclipse.swt.tests.win32.widgets;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.SWTError;
 import org.eclipse.swt.graphics.FontData;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
@@ -26,8 +30,11 @@ import org.eclipse.swt.internal.win32.OS;
 import org.eclipse.swt.internal.win32.RECT;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Canvas;
+import org.eclipse.swt.widgets.Decorations;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Shell;
+import org.eclipse.swt.widgets.Tree;
+import org.eclipse.swt.widgets.TreeColumn;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -164,25 +171,454 @@ public class Test_org_eclipse_swt_widgets_Composite {
 		}
 	}
 
+	/**
+	 * Windows clears WS_EX_WINDOWEDGE on a child HWND without a dialog or
+	 * sizing frame, so raised relief on a control other than a direct
+	 * Composite/Canvas reserves the CLIENTEDGE ring and the Control edge
+	 * kernel repaints it with EDGE_RAISED. DEFAULT restores the original bits.
+	 */
 	@Test
-	public void test_nativeOtherControlOutsetKeepsWindowEdge() {
+	public void test_nativeOtherControlOutsetUsesClientEdgeAndRaisedEdge() {
 		Button button = new Button(shell, SWT.PUSH);
 		try {
-			button.setSize(96, 36);
-			int originalExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
-			button.setBorderRelief(SWT.SHADOW_OUT);
-			int raisedExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
-			assertTrue((raisedExStyle & OS.WS_EX_WINDOWEDGE) != 0,
-					"Non-Composite HWND must retain its original WINDOWEDGE path");
-			assertEquals(0, raisedExStyle & OS.WS_EX_CLIENTEDGE,
-					"Only exact direct Composite/Canvas use the GDI CLIENTEDGE painter");
-			button.setBorderRelief(SWT.DEFAULT);
+			button.setBounds(10, 10, 96, 36);
+			shell.setSize(240, 160);
+			shell.open();
 			int edgeMask = OS.WS_EX_CLIENTEDGE | OS.WS_EX_STATICEDGE | OS.WS_EX_WINDOWEDGE;
+			int originalExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
+			int originalStyle = OS.GetWindowLong(button.handle, OS.GWL_STYLE);
+			int originalWidth = button.getBorderWidth();
+			button.setBorderRelief(SWT.SHADOW_OUT);
+			assertEquals(SWT.SHADOW_OUT, button.getBorderRelief());
+			int raisedExStyle = OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE);
+			assertTrue((raisedExStyle & OS.WS_EX_CLIENTEDGE) != 0,
+					"Raised relief must reserve the native CLIENTEDGE ring");
+			assertEquals(0, raisedExStyle & OS.WS_EX_WINDOWEDGE,
+					"A child HWND cannot hold WINDOWEDGE; it must not be selected");
+			assertTrue(button.getBorderWidth() > 0, "Raised relief needs native trim");
+
+			RECT rect = new RECT();
+			assertTrue(OS.GetWindowRect(button.handle, rect));
+			int width = rect.right - rect.left, height = rect.bottom - rect.top;
+			assertTrue(width > 8 && height > 8);
+			Image image = new Image(display, width + 8, height + 8);
+			GC gc = new GC(image);
+			try {
+				gc.setBackground(display.getSystemColor(SWT.COLOR_MAGENTA));
+				gc.fillRectangle(image.getBounds());
+				int centerX = width / 2, centerY = height / 2;
+				int clientBefore = OS.GetPixel(gc.handle, centerX, centerY);
+				int outsideBefore = OS.GetPixel(gc.handle, width + 4, height + 4);
+				assertTrue(clientBefore != -1 && outsideBefore != -1);
+				var clipBefore = gc.getClipping();
+				RECT clipBoxBefore = new RECT();
+				int complexityBefore = OS.GetClipBox(gc.handle, clipBoxBefore);
+				OS.SendMessage(button.handle, OS.WM_PRINT, gc.handle, OS.PRF_NONCLIENT);
+				assertEquals(clipBefore, gc.getClipping(), "WM_PRINT changed the caller clip");
+				RECT clipBoxAfter = new RECT();
+				assertEquals(complexityBefore, OS.GetClipBox(gc.handle, clipBoxAfter),
+						"WM_PRINT must restore the caller's native clipping region");
+				assertArrayEquals(
+						new int[] {clipBoxBefore.left, clipBoxBefore.top, clipBoxBefore.right, clipBoxBefore.bottom},
+						new int[] {clipBoxAfter.left, clipBoxAfter.top, clipBoxAfter.right, clipBoxAfter.bottom},
+						"WM_PRINT must restore the caller's native clip box");
+				assertEquals(clientBefore, OS.GetPixel(gc.handle, centerX, centerY),
+						"Raised relief must not paint into client pixels");
+				assertEquals(outsideBefore, OS.GetPixel(gc.handle, width + 4, height + 4),
+						"Raised relief must not paint outside the native frame");
+				int top = brightness(OS.GetPixel(gc.handle, centerX, 0));
+				int bottom = brightness(OS.GetPixel(gc.handle, centerX, height - 1));
+				assertTrue(top > bottom,
+						"Raised WM_PRINT ring must be lighter at the top than at the bottom");
+			} finally {
+				gc.dispose();
+				image.dispose();
+			}
+
+			button.setBorderRelief(SWT.DEFAULT);
+			assertEquals(SWT.DEFAULT, button.getBorderRelief());
 			assertEquals(originalExStyle & edgeMask,
 					OS.GetWindowLong(button.handle, OS.GWL_EXSTYLE) & edgeMask);
+			assertEquals(originalStyle & OS.WS_BORDER,
+					OS.GetWindowLong(button.handle, OS.GWL_STYLE) & OS.WS_BORDER);
+			assertEquals(originalWidth, button.getBorderWidth());
 		} finally {
 			button.dispose();
 		}
+	}
+
+	/**
+	 * A captioned Shell's frame is its caption; WS_CAPTION includes WS_BORDER.
+	 * Every relief except DEFAULT is refused with ERROR_NOT_IMPLEMENTED before
+	 * any native change, through both the relief API and its alias.
+	 */
+	@Test
+	public void test_nativeShellReliefRefusedBeforeNativeChange() {
+		Shell topLevel = new Shell(display, SWT.SHELL_TRIM);
+		Shell dialog = new Shell(shell, SWT.DIALOG_TRIM);
+		try {
+			for (Shell target : new Shell[] {topLevel, dialog}) {
+				target.setSize(240, 160);
+				target.open();
+				assertCaptionedReliefRefused(target);
+			}
+		} finally {
+			dialog.dispose();
+			topLevel.dispose();
+		}
+	}
+
+	/**
+	 * The refusal follows the native caption, not the widget class: a child
+	 * Decorations created with SWT.TITLE has WS_CAPTION, so it is refused before
+	 * any native change and keeps its title bar.
+	 */
+	@Test
+	public void test_nativeCaptionedDecorationsReliefRefusedBeforeNativeChange() {
+		shell.setSize(320, 240);
+		shell.open();
+		Decorations child = new Decorations(shell, SWT.TITLE);
+		try {
+			child.setBounds(10, 10, 200, 120);
+			child.setVisible(true);
+			assertCaptionedReliefRefused(child);
+		} finally {
+			child.dispose();
+		}
+	}
+
+	/**
+	 * A Shell without a caption has no title bar to lose. It keeps its relief
+	 * behaviour as on master: every visible relief reserves the native
+	 * CLIENTEDGE ring, the relief round-trips through both setters, the caption
+	 * bits stay clear, and DEFAULT restores the original edge bits.
+	 */
+	@Test
+	public void test_nativeCaptionlessShellAcceptsReliefAndRestoresDefault() {
+		Shell popup = new Shell(display, SWT.NO_TRIM | SWT.ON_TOP);
+		try {
+			popup.setBounds(40, 40, 200, 120);
+			popup.open();
+			int edgeMask = OS.WS_EX_CLIENTEDGE | OS.WS_EX_STATICEDGE | OS.WS_EX_WINDOWEDGE;
+			int style = OS.GetWindowLong(popup.handle, OS.GWL_STYLE);
+			int exStyle = OS.GetWindowLong(popup.handle, OS.GWL_EXSTYLE);
+			assertEquals(0, style & OS.WS_CAPTION, "Fixture shell must not have caption bits");
+			int originalWidth = popup.getBorderWidth();
+			for (int relief : new int[] {SWT.SHADOW_IN, SWT.SHADOW_OUT,
+					SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT}) {
+				for (boolean alias : new boolean[] {false, true}) {
+					if (alias) {
+						popup.setBorderStyle(relief);
+					} else {
+						popup.setBorderRelief(relief);
+					}
+					assertEquals(relief, popup.getBorderRelief());
+					assertEquals(relief, popup.getBorderStyle());
+					assertTrue((OS.GetWindowLong(popup.handle, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) != 0,
+							"Visible relief must reserve the native CLIENTEDGE ring");
+					assertEquals(0, OS.GetWindowLong(popup.handle, OS.GWL_EXSTYLE) & OS.WS_EX_WINDOWEDGE);
+					assertEquals(0, OS.GetWindowLong(popup.handle, OS.GWL_STYLE) & OS.WS_CAPTION,
+							"Relief must not add caption bits");
+					assertTrue(popup.getBorderWidth() > 0, "Visible relief needs native trim");
+				}
+			}
+			popup.setBorderStyle(SWT.DEFAULT);
+			assertEquals(SWT.DEFAULT, popup.getBorderRelief());
+			assertEquals(exStyle & edgeMask, OS.GetWindowLong(popup.handle, OS.GWL_EXSTYLE) & edgeMask);
+			assertEquals(style & OS.WS_BORDER, OS.GetWindowLong(popup.handle, OS.GWL_STYLE) & OS.WS_BORDER);
+			assertEquals(originalWidth, popup.getBorderWidth());
+		} finally {
+			popup.dispose();
+		}
+	}
+
+	/**
+	 * Shell.setFullScreen(true) removes WS_CAPTION at runtime and
+	 * setFullScreen(false) restores it. The refusal follows the SWT.TITLE style,
+	 * which survives full screen, so every relief is refused while the caption
+	 * is gone. After leaving full screen, DEFAULT keeps WS_CAPTION and
+	 * WS_DLGFRAME and does not change the native style, trim, bounds or client
+	 * area.
+	 */
+	@Test
+	public void test_nativeFullScreenShellReliefRefusedAndDefaultKeepsCaption() {
+		Shell topLevel = new Shell(display, SWT.SHELL_TRIM);
+		try {
+			topLevel.setBounds(40, 40, 240, 160);
+			topLevel.open();
+			assertEquals(OS.WS_CAPTION, OS.GetWindowLong(topLevel.handle, OS.GWL_STYLE) & OS.WS_CAPTION,
+					"Fixture shell needs a native caption");
+			topLevel.setFullScreen(true);
+			assertEquals(0, OS.GetWindowLong(topLevel.handle, OS.GWL_STYLE) & OS.WS_CAPTION,
+					"Full screen must remove WS_CAPTION");
+			assertTitledReliefRefusedWithoutCaption(topLevel);
+			topLevel.setFullScreen(false);
+			assertDefaultKeepsCaption(topLevel);
+		} finally {
+			topLevel.dispose();
+		}
+	}
+
+	/**
+	 * The same sequence for a child Decorations created with SWT.TITLE.
+	 * setFullScreen is Shell API, so the test removes and restores WS_CAPTION
+	 * with the same native style change that Shell.setFullScreen makes.
+	 */
+	@Test
+	public void test_nativeTitleDecorationsReliefRefusedWithoutCaptionAndDefaultKeepsCaption() {
+		shell.setSize(320, 240);
+		shell.open();
+		Decorations child = new Decorations(shell, SWT.TITLE);
+		try {
+			child.setBounds(10, 10, 200, 120);
+			child.setVisible(true);
+			int style = OS.GetWindowLong(child.handle, OS.GWL_STYLE);
+			assertEquals(OS.WS_CAPTION, style & OS.WS_CAPTION, "Fixture child needs a native caption");
+			setNativeStyle(child.handle, style & ~OS.WS_CAPTION);
+			assertTitledReliefRefusedWithoutCaption(child);
+			setNativeStyle(child.handle, style);
+			assertDefaultKeepsCaption(child);
+		} finally {
+			child.dispose();
+		}
+	}
+
+	/**
+	 * Defence in depth for a window without SWT.TITLE: relief is accepted while
+	 * the window has no caption, then WS_CAPTION is added natively. DEFAULT must
+	 * not clear WS_BORDER while WS_DLGFRAME is set, so the caption survives
+	 * even though the snapshot recorded WS_BORDER as clear. The relief edge bits
+	 * are still restored.
+	 */
+	@Test
+	public void test_nativeDefaultKeepsCaptionAddedAfterRelief() {
+		Shell popup = new Shell(display, SWT.NO_TRIM | SWT.ON_TOP);
+		try {
+			popup.setBounds(40, 40, 200, 120);
+			popup.open();
+			/* Windows recomputes WS_EX_WINDOWEDGE once the window has a caption. */
+			int edgeMask = OS.WS_EX_CLIENTEDGE | OS.WS_EX_STATICEDGE;
+			int style = OS.GetWindowLong(popup.handle, OS.GWL_STYLE);
+			int exStyle = OS.GetWindowLong(popup.handle, OS.GWL_EXSTYLE);
+			assertEquals(0, style & OS.WS_CAPTION, "Fixture shell must not have caption bits");
+			popup.setBorderRelief(SWT.SHADOW_IN);
+			assertEquals(SWT.SHADOW_IN, popup.getBorderRelief());
+			assertEquals(0, OS.GetWindowLong(popup.handle, OS.GWL_STYLE) & OS.WS_BORDER);
+			setNativeStyle(popup.handle, OS.GetWindowLong(popup.handle, OS.GWL_STYLE) | OS.WS_CAPTION);
+			popup.setBorderRelief(SWT.DEFAULT);
+			assertEquals(SWT.DEFAULT, popup.getBorderRelief());
+			int restored = OS.GetWindowLong(popup.handle, OS.GWL_STYLE);
+			assertEquals(OS.WS_CAPTION, restored & OS.WS_CAPTION, "DEFAULT must keep WS_CAPTION");
+			assertEquals(exStyle & edgeMask, OS.GetWindowLong(popup.handle, OS.GWL_EXSTYLE) & edgeMask,
+					"DEFAULT must restore the original edge bits");
+		} finally {
+			popup.dispose();
+		}
+	}
+
+	/**
+	 * Known gap, pinned as it is today. A relief set before a Tree creates its
+	 * header parent window stays on the inner tree handle: Tree.createParent
+	 * clears only WS_BORDER on that handle, so its WS_EX_CLIENTEDGE survives
+	 * and getBorderRelief still reports the relief. DEFAULT then works on the
+	 * header parent window only and never removes the inner CLIENTEDGE. Master
+	 * behaves the same way for SHADOW_IN and the etched reliefs. When the gap
+	 * is fixed, the inner-handle assertions after DEFAULT must be inverted.
+	 */
+	@Test
+	public void test_nativeTreeReliefBeforeHeaderParentStaysOnInnerHandle() {
+		shell.setSize(400, 240);
+		shell.open();
+		int edgeMask = OS.WS_EX_CLIENTEDGE | OS.WS_EX_STATICEDGE | OS.WS_EX_WINDOWEDGE;
+		for (int relief : new int[] {SWT.SHADOW_IN, SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT,
+				SWT.SHADOW_OUT}) {
+			Tree tree = new Tree(shell, SWT.NONE);
+			try {
+				tree.setBounds(10, 10, 160, 100);
+				assertEquals(shell.handle, OS.GetParent(tree.handle),
+						"Fixture tree must not have a header parent window");
+				assertEquals(0, OS.GetWindowLong(tree.handle, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE,
+						"Fixture tree must start without CLIENTEDGE");
+				tree.setBorderRelief(relief);
+				assertTrue((OS.GetWindowLong(tree.handle, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) != 0,
+						"Relief " + relief + " must reserve CLIENTEDGE on the tree handle");
+				new TreeColumn(tree, SWT.NONE).setWidth(80);
+				long hwndParent = OS.GetParent(tree.handle);
+				assertNotEquals(shell.handle, hwndParent, "A column must create the header parent window");
+				int parentEx = OS.GetWindowLong(hwndParent, OS.GWL_EXSTYLE);
+				int parentStyle = OS.GetWindowLong(hwndParent, OS.GWL_STYLE);
+				assertEquals(relief, tree.getBorderRelief(), "Relief " + relief + " is still reported");
+				assertTrue((OS.GetWindowLong(tree.handle, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) != 0,
+						"Relief " + relief + ": createParent keeps the inner CLIENTEDGE");
+				tree.setBorderRelief(SWT.DEFAULT);
+				assertEquals(SWT.DEFAULT, tree.getBorderRelief());
+				assertTrue((OS.GetWindowLong(tree.handle, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) != 0,
+						"Relief " + relief + ": known gap, DEFAULT does not reach the inner handle");
+				assertEquals(parentEx & edgeMask, OS.GetWindowLong(hwndParent, OS.GWL_EXSTYLE) & edgeMask,
+						"Relief " + relief + ": the header parent keeps its edge bits");
+				assertEquals(parentStyle & OS.WS_BORDER, OS.GetWindowLong(hwndParent, OS.GWL_STYLE) & OS.WS_BORDER,
+						"Relief " + relief + ": the header parent keeps its WS_BORDER bit");
+			} finally {
+				tree.dispose();
+			}
+		}
+	}
+
+	/**
+	 * The Control edge kernel paints only the receiver's own HWND frame. Before
+	 * a Tree creates its header parent window it owns its border, so raised
+	 * relief is accepted and round-trips. Once a column creates that parent
+	 * window, raised and etched relief are refused with ERROR_NOT_IMPLEMENTED
+	 * before any native change; sunken relief, which needs no painter, is
+	 * still accepted on the parent window.
+	 */
+	@Test
+	public void test_nativeTreeRaisedReliefRefusedOnceHeaderParentExists() {
+		shell.setSize(400, 240);
+		shell.open();
+		int edgeMask = OS.WS_EX_CLIENTEDGE | OS.WS_EX_STATICEDGE | OS.WS_EX_WINDOWEDGE;
+		Tree plain = new Tree(shell, SWT.BORDER);
+		Tree columns = new Tree(shell, SWT.BORDER);
+		try {
+			plain.setBounds(10, 10, 160, 100);
+			assertEquals(shell.handle, OS.GetParent(plain.handle), "Fixture tree must not have a header parent window");
+			int plainEx = OS.GetWindowLong(plain.handle, OS.GWL_EXSTYLE);
+			plain.setBorderRelief(SWT.SHADOW_OUT);
+			assertEquals(SWT.SHADOW_OUT, plain.getBorderRelief());
+			assertTrue((OS.GetWindowLong(plain.handle, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) != 0,
+					"Raised relief must reserve the native CLIENTEDGE ring");
+			plain.setBorderRelief(SWT.DEFAULT);
+			assertEquals(SWT.DEFAULT, plain.getBorderRelief());
+			assertEquals(plainEx & edgeMask, OS.GetWindowLong(plain.handle, OS.GWL_EXSTYLE) & edgeMask);
+
+			columns.setBounds(190, 10, 160, 100);
+			new TreeColumn(columns, SWT.NONE).setWidth(80);
+			long hwndParent = OS.GetParent(columns.handle);
+			assertNotEquals(shell.handle, hwndParent, "A column must create the header parent window");
+			int treeStyle = OS.GetWindowLong(columns.handle, OS.GWL_STYLE);
+			int treeEx = OS.GetWindowLong(columns.handle, OS.GWL_EXSTYLE);
+			int parentStyle = OS.GetWindowLong(hwndParent, OS.GWL_STYLE);
+			int parentEx = OS.GetWindowLong(hwndParent, OS.GWL_EXSTYLE);
+			int width = columns.getBorderWidth();
+			var bounds = columns.getBounds();
+			for (int relief : new int[] {SWT.SHADOW_OUT, SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT}) {
+				SWTError error = assertThrows(SWTError.class, () -> columns.setBorderRelief(relief));
+				assertEquals(SWT.ERROR_NOT_IMPLEMENTED, error.code);
+				assertEquals(SWT.DEFAULT, columns.getBorderRelief());
+				assertEquals(treeStyle, OS.GetWindowLong(columns.handle, OS.GWL_STYLE));
+				assertEquals(treeEx, OS.GetWindowLong(columns.handle, OS.GWL_EXSTYLE));
+				assertEquals(parentStyle, OS.GetWindowLong(hwndParent, OS.GWL_STYLE),
+						"Refused relief must not change the header parent style");
+				assertEquals(parentEx, OS.GetWindowLong(hwndParent, OS.GWL_EXSTYLE),
+						"Refused relief must not change the header parent extended style");
+				assertEquals(width, columns.getBorderWidth());
+				assertEquals(bounds, columns.getBounds());
+			}
+			columns.setBorderRelief(SWT.SHADOW_IN);
+			assertEquals(SWT.SHADOW_IN, columns.getBorderRelief());
+			assertTrue((OS.GetWindowLong(hwndParent, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) != 0);
+			columns.setBorderRelief(SWT.DEFAULT);
+			assertEquals(SWT.DEFAULT, columns.getBorderRelief());
+			assertEquals(parentEx & edgeMask, OS.GetWindowLong(hwndParent, OS.GWL_EXSTYLE) & edgeMask);
+			assertEquals(parentStyle & OS.WS_BORDER, OS.GetWindowLong(hwndParent, OS.GWL_STYLE) & OS.WS_BORDER);
+		} finally {
+			columns.dispose();
+			plain.dispose();
+		}
+	}
+
+	/* The caller has opened or shown a window that has WS_CAPTION. */
+	private static void assertCaptionedReliefRefused(Decorations target) {
+		int style = OS.GetWindowLong(target.handle, OS.GWL_STYLE);
+		int exStyle = OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE);
+		assertEquals(OS.WS_CAPTION, style & OS.WS_CAPTION, "Fixture window needs a native caption");
+		int[] trim = nativeTrim(target);
+		var bounds = target.getBounds();
+		var client = target.getClientArea();
+		for (int relief : new int[] {SWT.SHADOW_NONE, SWT.SHADOW_IN, SWT.SHADOW_OUT,
+				SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT}) {
+			for (boolean alias : new boolean[] {false, true}) {
+				SWTError error = assertThrows(SWTError.class, () -> {
+					if (alias) {
+						target.setBorderStyle(relief);
+					} else {
+						target.setBorderRelief(relief);
+					}
+				});
+				assertEquals(SWT.ERROR_NOT_IMPLEMENTED, error.code);
+				assertEquals(SWT.DEFAULT, target.getBorderRelief());
+				assertEquals(SWT.DEFAULT, target.getBorderStyle());
+				assertEquals(style, OS.GetWindowLong(target.handle, OS.GWL_STYLE),
+						"Refused relief must not change the native style");
+				assertEquals(exStyle, OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE),
+						"Refused relief must not change the native extended style");
+				assertArrayEquals(trim, nativeTrim(target), "Refused relief must not change the trim");
+				assertEquals(bounds, target.getBounds());
+				assertEquals(client, target.getClientArea());
+			}
+		}
+		target.setBorderRelief(SWT.DEFAULT);
+		target.setBorderStyle(SWT.DEFAULT);
+		assertEquals(SWT.DEFAULT, target.getBorderRelief());
+		assertEquals(style, OS.GetWindowLong(target.handle, OS.GWL_STYLE));
+		assertEquals(exStyle, OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE));
+		assertArrayEquals(trim, nativeTrim(target));
+	}
+
+	/* The window has SWT.TITLE but its caption is currently removed. */
+	private static void assertTitledReliefRefusedWithoutCaption(Decorations target) {
+		int style = OS.GetWindowLong(target.handle, OS.GWL_STYLE);
+		int exStyle = OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE);
+		assertEquals(0, style & OS.WS_CAPTION, "Fixture window must have no caption now");
+		for (int relief : new int[] {SWT.SHADOW_NONE, SWT.SHADOW_IN, SWT.SHADOW_OUT,
+				SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT}) {
+			SWTError error = assertThrows(SWTError.class, () -> target.setBorderRelief(relief));
+			assertEquals(SWT.ERROR_NOT_IMPLEMENTED, error.code);
+			assertEquals(SWT.DEFAULT, target.getBorderRelief());
+			assertEquals(style, OS.GetWindowLong(target.handle, OS.GWL_STYLE),
+					"Refused relief must not change the native style");
+			assertEquals(exStyle, OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE),
+					"Refused relief must not change the native extended style");
+		}
+	}
+
+	/* The caption is back; DEFAULT must not change the window at all. */
+	private static void assertDefaultKeepsCaption(Decorations target) {
+		int style = OS.GetWindowLong(target.handle, OS.GWL_STYLE);
+		int exStyle = OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE);
+		assertEquals(OS.WS_CAPTION, style & OS.WS_CAPTION, "Fixture window needs its caption back");
+		int[] trim = nativeTrim(target);
+		var bounds = target.getBounds();
+		var client = target.getClientArea();
+		target.setBorderRelief(SWT.DEFAULT);
+		assertEquals(SWT.DEFAULT, target.getBorderRelief());
+		int after = OS.GetWindowLong(target.handle, OS.GWL_STYLE);
+		int dialogFrame = OS.WS_CAPTION & ~OS.WS_BORDER; // WS_DLGFRAME
+		assertEquals(OS.WS_CAPTION, after & OS.WS_CAPTION, "DEFAULT must keep WS_CAPTION");
+		assertEquals(dialogFrame, after & dialogFrame, "DEFAULT must keep WS_DLGFRAME");
+		assertEquals(style, after, "DEFAULT must not change the native style");
+		assertEquals(exStyle, OS.GetWindowLong(target.handle, OS.GWL_EXSTYLE));
+		assertArrayEquals(trim, nativeTrim(target), "DEFAULT must not change the trim");
+		assertEquals(bounds, target.getBounds());
+		assertEquals(client, target.getClientArea());
+	}
+
+	/* The native style change that Shell.setFullScreen makes, applied to any window. */
+	private static void setNativeStyle(long hwnd, int style) {
+		OS.SetWindowLong(hwnd, OS.GWL_STYLE, style);
+		OS.SetWindowPos(hwnd, 0, 0, 0, 0, 0, OS.SWP_NOMOVE | OS.SWP_NOSIZE | OS.SWP_NOZORDER
+				| OS.SWP_NOACTIVATE | OS.SWP_FRAMECHANGED);
+	}
+
+	private static int[] nativeTrim(Control control) {
+		RECT window = new RECT();
+		RECT client = new RECT();
+		assertTrue(OS.GetWindowRect(control.handle, window));
+		assertTrue(OS.GetClientRect(control.handle, client));
+		return new int[] {
+				(window.right - window.left) - (client.right - client.left),
+				(window.bottom - window.top) - (client.bottom - client.top)
+		};
 	}
 
 
