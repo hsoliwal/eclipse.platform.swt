@@ -523,6 +523,69 @@ public final class MobileLifecycleContractJUnitTest {
 		assertEquals(2, selected.size(), "stale native actions cannot activate a disposed Link");
 	}
 
+
+	@Test void initiative31LinkReusesSizeMetricsAndRespectsFontDpiAndChangedHint() {
+		org.eclipse.swt.widgets.Link link = new org.eclipse.swt.widgets.Link(shell, SWT.LEFT);
+		link.setBounds(0, 0, 300, 52);
+		link.setText("See <a href=\"urn:docs\">docs</a>\nsecond line");
+		int graphicsBefore = platform.openedGraphics;
+		int imagesBefore = platform.images.size();
+		int createdBefore = platform.createdImages;
+		int disposedBefore = platform.disposedImages;
+
+		Point first = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "cold size measured once");
+		assertEquals(first, link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false));
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "cached size creates no second native GC");
+		Point hinted = link.computeSize(90, 30, false);
+		assertEquals(90 + 2 * link.getBorderWidth(), hinted.x);
+		assertEquals(30 + 2 * link.getBorderWidth(), hinted.y);
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "changing hints reuses intrinsic extents");
+
+		link.setMargins(9, 5, 9, 6);
+		Point margins = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+		assertEquals(first.x + 12, margins.x, "margins are applied after cached text measurement");
+		assertEquals(first.y + 5, margins.y);
+		assertEquals(graphicsBefore + 1, platform.openedGraphics, "margins do not invalidate text metrics");
+
+		link.setText("See <a href=\"urn:changed\">a different label</a>");
+		link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+		assertEquals(graphicsBefore + 2, platform.openedGraphics, "new text invalidates the size plan");
+
+		org.eclipse.swt.graphics.Font font =
+				new org.eclipse.swt.graphics.Font(display, "sans-serif", 20, SWT.NORMAL);
+		try {
+			link.setFont(font);
+			Point withFont = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+			assertEquals(graphicsBefore + 3, platform.openedGraphics, "new inherited font remeasures");
+			assertEquals(withFont, link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false));
+			assertEquals(graphicsBefore + 3, platform.openedGraphics);
+
+			platform.dpiY = 144;
+			Point withDpi = link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false);
+			assertEquals(graphicsBefore + 4, platform.openedGraphics, "new DPI invalidates metrics");
+			assertTrue(withDpi.y >= withFont.y, "increased DPI cannot reduce preferred line height");
+
+			link.computeSize(SWT.DEFAULT, SWT.DEFAULT, true);
+			assertEquals(graphicsBefore + 5, platform.openedGraphics,
+					"SWT changed=true requires an actual fresh measurement");
+
+			font.dispose();
+			assertThrows(RuntimeException.class,
+					() -> link.computeSize(SWT.DEFAULT, SWT.DEFAULT, false),
+					"a disposed Font cannot bypass native SWT GC validation via the cache");
+		} finally {
+			link.setFont(null);
+			font.dispose();
+		}
+		assertEquals(imagesBefore, platform.images.size(), "no measurement image remains resident");
+		assertEquals(platform.createdImages - createdBefore, platform.disposedImages - disposedBefore,
+				"all measurement image handles were released");
+		assertEquals(platform.openedGraphics, platform.closedGraphics,
+				"all native graphics contexts close, including after measurement failure");
+		link.dispose();
+	}
+
 	@Test void initiative31GroupDrawsFrameAndTitleOnOneNativePeer() {
 		int beforePeers = platform.controls.size();
 		org.eclipse.swt.widgets.Group group = new org.eclipse.swt.widgets.Group(shell, SWT.NONE);
@@ -627,6 +690,51 @@ public final class MobileLifecycleContractJUnitTest {
 		assertEquals(new org.eclipse.swt.graphics.Rectangle(5, 30, 20, 10), child.getBounds());
 		canvas.dispose();
 	}
+	@Test void nativeBorderReliefMaintainsOnePeerAndClientGeometry() {
+		Canvas canvas = canvas(shell);
+		long peer = platform.lastCreated;
+		int peers = platform.controls.size(), original = canvas.getBorderWidth();
+		assertEquals(SWT.DEFAULT, canvas.getBorderRelief());
+		assertThrows(IllegalArgumentException.class,
+				() -> canvas.setBorderRelief(SWT.BORDER | SWT.PUSH));
+		assertEquals(SWT.DEFAULT, platform.controls.get(peer).borderRelief);
+		for (int relief : new int[] {SWT.SHADOW_IN, SWT.SHADOW_OUT,
+				SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT}) {
+			canvas.setBorderRelief(relief);
+			assertEquals(relief, canvas.getBorderRelief());
+			assertEquals(relief, platform.controls.get(peer).borderRelief);
+			assertEquals(2, canvas.getBorderWidth());
+			assertEquals(peers, platform.controls.size(), "Native edge must not create another peer");
+		}
+		canvas.setBorderRelief(SWT.SHADOW_NONE);
+		assertEquals(0, canvas.getBorderWidth());
+		canvas.setBorderRelief(SWT.DEFAULT);
+		assertEquals(original, canvas.getBorderWidth());
+		assertEquals(SWT.DEFAULT, platform.controls.get(peer).borderRelief);
+		assertEquals(peers, platform.controls.size());
+		canvas.dispose();
+		assertFalse(platform.controls.containsKey(peer));
+	}
+	@Test void compositeNativeBevelAliasesControlReliefWithoutPeerChurn() {
+		Composite c = new Composite(shell, SWT.BORDER);
+		int peers = platform.controls.size();
+		long peer = platform.lastCreated;
+		int width = c.getBorderWidth();
+		assertEquals(SWT.NONE, c.getBevelBorder());
+		c.setBevelBorder(SWT.SHADOW_IN);
+		assertEquals(SWT.SHADOW_IN, c.getBorderRelief());
+		assertEquals(SWT.SHADOW_IN, c.getBevelBorder());
+		assertEquals(SWT.SHADOW_IN, platform.controls.get(peer).borderRelief);
+		c.setBorderRelief(SWT.SHADOW_OUT);
+		assertEquals(SWT.SHADOW_OUT, c.getBevelBorder());
+		c.setBevelBorder(SWT.NONE);
+		assertEquals(SWT.DEFAULT, c.getBorderRelief());
+		assertEquals(width, c.getBorderWidth());
+		assertEquals(peers, platform.controls.size());
+		c.dispose();
+		assertFalse(platform.controls.containsKey(peer));
+	}
+
 	@Test void staleNativePeerCannotActivateADisposedWidget() {
 		Canvas canvas = canvas(shell);
 		long peer = platform.lastCreated;

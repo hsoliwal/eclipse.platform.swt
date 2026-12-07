@@ -38,6 +38,11 @@ public class Test_M3SortFilterWidgets {
 	Shell shell;
 	int [] numbers;
 	String [] names;
+	/*
+	 * the column image of test_headerClicksSortWithShiftAndShowPriorities, disposed by tearDown too: an assertion that
+	 * fails before the test's own dispose must not leave it to the suite's resource leak check
+	 */
+	Image own;
 
 	@BeforeEach
 	public void setUp () {
@@ -57,6 +62,7 @@ public class Test_M3SortFilterWidgets {
 	@AfterEach
 	public void tearDown () {
 		shell.dispose ();
+		if (own != null) own.dispose ();
 		drain ();
 	}
 
@@ -97,6 +103,15 @@ public class Test_M3SortFilterWidgets {
 		return sort;
 	}
 
+	/*
+	 * Whether a mark covers (x, y). Image data with alpha (GTK reads images back from cairo surfaces) stores a
+	 * transparent pixel as colour 0, the pixel value of a black foreground, so there the alpha tells; otherwise the
+	 * pixel differs from the empty corner.
+	 */
+	static boolean painted (ImageData data, int empty, int x, int y) {
+		return data.alphaData != null ? data.getAlpha (x, y) != 0 : data.getPixel (x, y) != empty;
+	}
+
 	static void click (Item column, boolean shift) {
 		Event event = new Event ();
 		event.stateMask = shift ? SWT.SHIFT : 0;
@@ -115,7 +130,7 @@ public class Test_M3SortFilterWidgets {
 	@Test
 	public void test_headerClicksSortWithShiftAndShowPriorities () {
 		Table table = table (SWT.NONE);
-		Image own = new Image (display, 8, 8);
+		own = new Image (display, 8, 8);
 		table.getColumn (2).setImage (own);
 		ColumnSort sort = sort (null);
 		bind (table, sort);
@@ -138,9 +153,9 @@ public class Test_M3SortFilterWidgets {
 		assertEquals (20, data.width);
 		assertEquals (10, data.height);
 		int empty = data.getPixel (0, 0);
-		assertNotEquals (empty, data.getPixel (3, 3), "arrow apex");
-		assertNotEquals (empty, data.getPixel (9, 2), "digit 2 top");
-		assertEquals (empty, data.getPixel (16, 5), "no filter mark");
+		assertTrue (painted (data, empty, 3, 3), "arrow apex");
+		assertTrue (painted (data, empty, 9, 2), "digit 2 top");
+		assertFalse (painted (data, empty, 16, 5), "no filter mark");
 		assertEquals (40, mark.getImageData (200).width);
 		click (table.getColumn (2), true);
 		click (table.getColumn (2), true);
@@ -165,6 +180,40 @@ public class Test_M3SortFilterWidgets {
 		table.dispose ();
 		other.toggle (1, false);
 		own.dispose ();
+	}
+
+	/*
+	 * The rows a sort asks for again with GTK's bounded virtual view (org.eclipse.swt.internal.gtk.virtualTableBoundedView,
+	 * which attaches only the visible rows plus overscan to the GtkTreeView): the rows on screen, as with the whole model
+	 * attached, not the overscan rows. The property is read by the Table only on GTK3; elsewhere this is the test below.
+	 */
+	@Test
+	public void test_boundedVirtualTableAsksOnlyForResidentRows () {
+		String key = "org.eclipse.swt.internal.gtk.virtualTableBoundedView";
+		String previous = System.getProperty (key);
+		System.setProperty (key, "true");
+		Table table;
+		try {
+			table = table (SWT.NONE);
+		} finally {
+			if (previous == null) System.clearProperty (key);
+			else System.setProperty (key, previous);
+		}
+		ColumnFilter filter = new ColumnFilter (3, ROWS, this::cell);
+		ColumnSort sort = sort (filter);
+		fills [0] = 0;
+		RowBinding binding = bind (table, sort);
+		shell.open ();
+		drain ();
+		int visible = table.getClientArea ().height / table.getItemHeight () + 2;
+		assertTrue (fills [0] <= visible * 2, "fills " + fills [0]);
+		fills [0] = 0;
+		sort.toggle (1, false);
+		drain ();
+		table.getItem (0).getText ();
+		assertTrue (fills [0] <= visible * 2, "fills after sort " + fills [0]);
+		assertEquals (cell (sort.map (0), 1), table.getItem (0).getText (1));
+		binding.dispose ();
 	}
 
 	@Test

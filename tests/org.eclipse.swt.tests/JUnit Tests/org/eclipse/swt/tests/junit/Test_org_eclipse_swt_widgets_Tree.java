@@ -2461,6 +2461,627 @@ public void test_setItemCountI() {
 }
 
 @Test
+public void test_treeItem_getItemCount_cacheInvalidation() {
+	tree.removeAll();
+	TreeItem root = new TreeItem(tree, SWT.NULL);
+	assertEquals(0, root.getItemCount());
+
+	for (int i = 0; i < 5; i++) {
+		new TreeItem(root, SWT.NULL);
+		assertEquals(i + 1, root.getItemCount());
+	}
+	assertEquals(5, root.getItemCount());
+
+	new TreeItem(root, SWT.NULL, 0);
+	assertEquals(6, root.getItemCount());
+
+	root.getItem(2).dispose();
+	assertEquals(5, root.getItemCount());
+
+	// setItemCount on the subtree grows and shrinks the child list.
+	root.setItemCount(20);
+	assertEquals(20, root.getItemCount());
+	root.setItemCount(3);
+	assertEquals(3, root.getItemCount());
+	root.setItemCount(0);
+	assertEquals(0, root.getItemCount());
+
+	// Adding to a sibling subtree must not corrupt this subtree's cached count.
+	TreeItem second = new TreeItem(tree, SWT.NULL);
+	new TreeItem(root, SWT.NULL);
+	new TreeItem(second, SWT.NULL);
+	new TreeItem(second, SWT.NULL);
+	assertEquals(1, root.getItemCount());
+	assertEquals(2, second.getItemCount());
+
+	// removeAll() must reset cached counts for all items.
+	tree.removeAll();
+	assertEquals(0, tree.getItemCount());
+}
+
+@Test
+public void test_getItemCount_cacheInvalidation_root() {
+	tree.removeAll();
+	assertEquals(0, tree.getItemCount());
+	TreeItem first = new TreeItem(tree, SWT.NULL);
+	assertEquals(1, tree.getItemCount());
+	new TreeItem(tree, SWT.NULL, 0);
+	assertEquals(2, tree.getItemCount());
+	first.dispose();
+	assertEquals(1, tree.getItemCount());
+	tree.setItemCount(10);
+	assertEquals(10, tree.getItemCount());
+	tree.setItemCount(4);
+	assertEquals(4, tree.getItemCount());
+	tree.getItem(1).dispose();
+	assertEquals(3, tree.getItemCount());
+	tree.removeAll();
+	assertEquals(0, tree.getItemCount());
+}
+
+@Test
+public void test_getItemCount_cacheInvalidation_disposeSubtreeAndColumns() {
+	tree.removeAll();
+	TreeItem root = new TreeItem(tree, SWT.NULL);
+	TreeItem child = new TreeItem(root, SWT.NULL);
+	new TreeItem(child, SWT.NULL);
+	assertEquals(1, child.getItemCount());
+	child.dispose();
+	assertEquals(0, root.getItemCount());
+	new TreeItem(root, SWT.NULL);
+	assertEquals(1, root.getItemCount());
+	// removing the last column rebuilds the model via copyModel
+	TreeColumn column = new TreeColumn(tree, SWT.NONE);
+	assertEquals(1, root.getItemCount());
+	column.dispose();
+	assertEquals(1, tree.getItemCount());
+	assertEquals(1, root.getItemCount());
+	new TreeItem(root, SWT.NULL);
+	assertEquals(2, root.getItemCount());
+}
+
+
+@Test
+public void test_treeItem_getItemCount_virtualRemoveAll_cacheInvalidation() {
+	Tree virtualTree = new Tree(shell, SWT.VIRTUAL);
+	try {
+		TreeItem root = new TreeItem(virtualTree, SWT.NULL);
+		root.setItemCount(5);
+		// Prime the cache without materializing the children.
+		assertEquals(5, root.getItemCount());
+		root.removeAll();
+		assertEquals(0, root.getItemCount());
+	} finally {
+		virtualTree.dispose();
+	}
+}
+
+@Test
+public void test_getItemCount_cacheInvalidation_virtual() {
+	Tree virtualTree = new Tree(shell, SWT.VIRTUAL);
+	try {
+		virtualTree.setItemCount(7);
+		assertEquals(7, virtualTree.getItemCount());
+		virtualTree.setItemCount(3);
+		assertEquals(3, virtualTree.getItemCount());
+		TreeItem item = virtualTree.getItem(0);
+		item.setItemCount(4);
+		assertEquals(4, item.getItemCount());
+		item.setItemCount(2);
+		assertEquals(2, item.getItemCount());
+		item.getItem(0).setItemCount(5);
+		assertEquals(5, item.getItem(0).getItemCount());
+		item.removeAll();
+		assertEquals(0, item.getItemCount());
+		virtualTree.removeAll();
+		assertEquals(0, virtualTree.getItemCount());
+	} finally {
+		virtualTree.dispose();
+	}
+}
+
+/*
+ * GTK VIRTUAL TreeItem.removeAll and the interrupted setItemCount shrink. In the default GtkTreeStore +
+ * VirtualTreeTopology mode (the only mode on GTK4) the native rows are only the resident prefix of the
+ * logical children; counts, coordinates and SetData must still follow the stock contract. Each test runs
+ * with the GTK3 logical-native property "false" and "true"; on GTK4 both runs use the default mode.
+ * Known bounded-mode differences, unchanged by owner decision: S1 (TreeItem.removeAll refuses while any
+ * item is in SetData), S2 (descendants are disposed before their parent) and S3 (Dispose listeners see the
+ * old count and indices).
+ */
+private static final String[] VIRTUAL_TREE_MODES = {"false", "true"};
+
+@Test
+public void test_virtualRemoveAll_upstreamCountsInBothModes() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			TreeItem root = new TreeItem(virtualTree, SWT.NULL);
+			root.setItemCount(5);
+			assertEquals(5, root.getItemCount(), mode);
+			root.removeAll();
+			assertEquals(0, root.getItemCount(), mode);
+		} finally {
+			virtualTree.dispose();
+		}
+		virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			virtualTree.setItemCount(7);
+			assertEquals(7, virtualTree.getItemCount(), mode);
+			virtualTree.setItemCount(3);
+			assertEquals(3, virtualTree.getItemCount(), mode);
+			TreeItem item = virtualTree.getItem(0);
+			item.setItemCount(4);
+			assertEquals(4, item.getItemCount(), mode);
+			item.setItemCount(2);
+			assertEquals(2, item.getItemCount(), mode);
+			item.getItem(0).setItemCount(5);
+			assertEquals(5, item.getItem(0).getItemCount(), mode);
+			item.removeAll();
+			assertEquals(0, item.getItemCount(), mode);
+			virtualTree.removeAll();
+			assertEquals(0, virtualTree.getItemCount(), mode);
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_thenSetItemCount() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			TreeItem p = new TreeItem(virtualTree, SWT.NONE);
+			boolean[] armed = {false};
+			int[] phantoms = countChildSetData(virtualTree, armed, p);
+			p.getText();
+			p.setItemCount(5);
+			TreeItem old2 = p.getItem(2);
+			old2.getText();
+			armed[0] = true;
+			p.removeAll();
+			assertTrue(old2.isDisposed(), mode);
+			assertEquals(0, p.getItemCount(), mode);
+			assertEquals(0, p.getItems().length, mode);
+			assertThrows(IllegalArgumentException.class, () -> p.getItem(0), mode);
+			p.setItemCount(4);
+			assertEquals(4, p.getItemCount(), mode);
+			if (gtkDefaultMode(virtualTree)) {
+				assertEquals(1, gtkResidentChildCount(virtualTree, p), mode + ": only the sentinel row is resident");
+			}
+			assertEquals(0, phantoms[0], mode + ": no SetData for removed children");
+			armed[0] = false;
+			TreeItem fresh = p.getItem(2);
+			assertTrue(fresh != old2, mode);
+			assertEquals(2, p.indexOf(fresh), mode);
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_dummyNodePattern() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			TreeItem p = new TreeItem(virtualTree, SWT.NONE);
+			boolean[] armed = {false};
+			int[] phantoms = countChildSetData(virtualTree, armed, p);
+			p.getText();
+			p.setItemCount(1);
+			armed[0] = true;
+			p.removeAll();
+			TreeItem real = new TreeItem(p, SWT.NONE);
+			assertEquals(1, p.getItemCount(), mode);
+			assertSame(real, p.getItem(0), mode);
+			assertEquals(0, p.indexOf(real), mode);
+			TreeItem first = new TreeItem(p, SWT.NONE, 0);
+			assertEquals(2, p.getItemCount(), mode);
+			assertSame(first, p.getItem(0), mode);
+			assertSame(real, p.getItem(1), mode);
+			assertEquals(0, phantoms[0], mode + ": no SetData for removed children");
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_nestedExpandedChildren() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			TreeItem p = new TreeItem(virtualTree, SWT.NONE);
+			boolean[] armed = {false};
+			int[] phantoms = countChildSetData(virtualTree, armed, p);
+			p.getText();
+			p.setItemCount(1000);
+			p.setExpanded(true);
+			TreeItem c0 = p.getItem(0);
+			c0.setItemCount(10);
+			c0.setExpanded(true);
+			TreeItem g3 = c0.getItem(3);
+			TreeItem c500 = p.getItem(500);
+			c0.getText();
+			g3.getText();
+			c500.getText();
+			List<TreeItem> order = new ArrayList<>();
+			for (TreeItem item : new TreeItem[] {c0, g3, c500}) {
+				item.addListener(SWT.Dispose, event -> order.add((TreeItem) event.widget));
+			}
+			armed[0] = true;
+			p.removeAll();
+			if (gtkDefaultMode(virtualTree)) {
+				// each child before its descendants, front to back (bounded mode differs: S2)
+				assertEquals(List.of(c0, g3, c500), order, mode);
+			}
+			assertTrue(c0.isDisposed() && g3.isDisposed() && c500.isDisposed(), mode);
+			assertEquals(0, p.getItemCount(), mode);
+			assertTrue(p.getExpanded(), mode + ": the expanded state survives losing the children");
+			Object topology = virtualTopologyOf(virtualTree);
+			assertEquals(1, materializedCount(topology), mode);
+			assertEquals(1L, virtualVisibleRowCount(virtualTree), mode);
+			assertEquals(0, phantoms[0], mode + ": no SetData for removed children");
+			armed[0] = false;
+			p.setItemCount(2);
+			assertEquals(2, p.getItemCount(), mode);
+			TreeItem fresh = p.getItem(1);
+			assertTrue(fresh != c0 && fresh != c500 && !fresh.isDisposed(), mode);
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_insideSetData() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		for (boolean receiver : new boolean[] {true, false}) {
+			Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+			try {
+				// bounded mode refuses while any item is in SetData (S1)
+				if (!gtkDefaultMode(virtualTree)) continue;
+				virtualTree.setItemCount(1);
+				TreeItem p = virtualTree.getItem(0);
+				p.setItemCount(3);
+				TreeItem c1 = p.getItem(1);
+				virtualTree.addListener(SWT.SetData, event -> {
+					if (receiver && event.item == p) {
+						p.setText("p");
+						p.removeAll();
+					} else if (!receiver && event.item == c1) {
+						p.removeAll();
+					}
+				});
+				if (receiver) {
+					// p.getItem(1) above already requested p's data (TreeItem.getItem checks its parent's data). Clear
+					// p, which keeps its children and count, so that its SetData runs inside the asserted getText().
+					virtualTree.clear(0, false);
+					assertEquals("p", p.getText(), mode);
+				} else {
+					org.eclipse.swt.SWTException disposed = assertThrows(org.eclipse.swt.SWTException.class, c1::getText, mode);
+					assertEquals(SWT.ERROR_WIDGET_DISPOSED, disposed.code, mode);
+				}
+				assertTrue(c1.isDisposed(), mode);
+				assertEquals(0, p.getItemCount(), mode);
+				if (!receiver) {
+					p.setItemCount(2);
+					assertEquals(2, p.getItemCount(), mode);
+				}
+			} finally {
+				virtualTree.dispose();
+			}
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_disposeListenersSeeStockCoordinates() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			// bounded mode reports {10, 2} and [g1, c2] (S2, S3)
+			if (!gtkDefaultMode(virtualTree)) continue;
+			TreeItem p = new TreeItem(virtualTree, SWT.NONE);
+			boolean[] armed = {false};
+			int[] phantoms = countChildSetData(virtualTree, armed, p);
+			p.getText();
+			assertDisposeListenersSeeStockCoordinates(p, mode);
+			assertEquals(1, materializedCount(virtualTopologyOf(virtualTree)), mode);
+			assertEquals(0, phantoms[0], mode + ": no SetData for removed children");
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_queuedFrontierDoesNotRegrow() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			if (!gtkDefaultMode(virtualTree)) continue;
+			TreeItem p = new TreeItem(virtualTree, SWT.NONE);
+			boolean[] armed = {false};
+			int[] phantoms = countChildSetData(virtualTree, armed, p);
+			p.getText();
+			p.setItemCount(10_000);
+			p.setExpanded(true);
+			TreeItem edge = p.getItem(250);
+			edge.getText();
+			assertEquals(256, gtkResidentChildCount(virtualTree, p), mode);
+			/*
+			 * Queue the parent-keyed frontier (the page-source frontier) near the resident edge: it checks only the
+			 * live, expanded parent and its logical count, so after removeAll it would regrow one chunk from a stale
+			 * count. The item-keyed requestVirtualFrontier (edge) would not discriminate: it returns once edge is
+			 * disposed.
+			 */
+			Method frontier = Tree.class.getDeclaredMethod("requestPageFrontier", TreeItem.class, int.class);
+			frontier.setAccessible(true);
+			frontier.invoke(virtualTree, p, 250);
+			armed[0] = true;
+			p.removeAll();
+			SwtTestUtil.processEvents();
+			assertEquals(0, p.getItemCount(), mode);
+			assertTrue(p.getExpanded(), mode);
+			assertEquals(0, gtkResidentChildCount(virtualTree, p), mode + ": the queued frontier must not regrow rows");
+			assertEquals(0, phantoms[0], mode + ": no SetData for removed children");
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_leafExpansionRules() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			TreeItem p = new TreeItem(virtualTree, SWT.NONE);
+			TreeItem q = new TreeItem(virtualTree, SWT.NONE);
+			boolean[] armed = {false};
+			int[] phantoms = countChildSetData(virtualTree, armed, p, q);
+			p.getText();
+			q.getText();
+			armed[0] = true;
+			assertLeafExpansionRules(p, q, mode);
+			if (gtkDefaultMode(virtualTree)) {
+				assertEquals(0, gtkResidentChildCount(virtualTree, q), mode);
+			}
+			assertEquals(0, phantoms[0], mode + ": no SetData for removed children");
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualRemoveAll_idempotent() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			TreeItem p = new TreeItem(virtualTree, SWT.NONE);
+			p.getText();
+			p.setItemCount(5);
+			p.removeAll();
+			Object topology = virtualTopologyOf(virtualTree);
+			long generation = topologyGeneration(topology);
+			int[] events = {0};
+			Listener counter = event -> events[0]++;
+			for (int type : new int[] {SWT.SetData, SWT.Expand, SWT.Collapse, SWT.Selection, SWT.DefaultSelection, SWT.EmptinessChanged}) {
+				virtualTree.addListener(type, counter);
+			}
+			p.addListener(SWT.Dispose, counter);
+			p.removeAll();
+			assertEquals(generation, topologyGeneration(topology), mode);
+			assertEquals(0, p.getItemCount(), mode);
+			assertEquals(0, events[0], mode);
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualSetItemCountShrinkInterruptedBySetData() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			virtualTree.setItemCount(10);
+			TreeItem t5 = virtualTree.getItem(5);
+			virtualTree.addListener(SWT.SetData, event -> {
+				if (event.item == t5) virtualTree.setItemCount(2);
+			});
+			assertThrows(org.eclipse.swt.SWTException.class, t5::getText, mode);
+			// rows 2 to 4 are gone when the shrink stops at the item in SetData
+			assertEquals(7, virtualTree.getItemCount(), mode);
+			assertFalse(t5.isDisposed(), mode);
+			assertEquals(2, virtualTree.indexOf(t5), mode);
+			assertSame(t5, virtualTree.getItem(2), mode);
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_virtualTreeRemoveAll_emptinessAndSetDataGuard() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "GTK VIRTUAL tree modes");
+	for (String mode : VIRTUAL_TREE_MODES) {
+		Tree virtualTree = newVirtualTreeWithGtkLogicalMode(SWT.VIRTUAL, mode);
+		try {
+			TreeItem[] created = {null};
+			boolean[] armed = {false};
+			int[] requests = {0};
+			virtualTree.addListener(SWT.SetData, event -> {
+				TreeItem item = (TreeItem) event.item;
+				if (armed[0] && item != created[0]) requests[0]++;
+				item.setText("row " + event.index);
+			});
+			virtualTree.setItemCount(1000);
+			TreeItem x = virtualTree.getItem(999);
+			x.getText();
+			int[] emptiness = {0};
+			int[] detail = {-1};
+			virtualTree.addListener(SWT.EmptinessChanged, event -> {
+				emptiness[0]++;
+				detail[0] = event.detail;
+			});
+			armed[0] = true;
+			virtualTree.removeAll();
+			assertTrue(x.isDisposed(), mode);
+			assertEquals(0, virtualTree.getItemCount(), mode);
+			assertEquals(0, emptiness[0], mode + ": Tree.removeAll sends no EmptinessChanged");
+			created[0] = new TreeItem(virtualTree, SWT.NONE);
+			assertEquals(1, virtualTree.getItemCount(), mode);
+			assertEquals(1, emptiness[0], mode);
+			assertEquals(0, detail[0], mode);
+			assertEquals(0, requests[0], mode + ": no SetData for removed rows");
+		} finally {
+			virtualTree.dispose();
+		}
+	}
+}
+
+@Test
+public void test_treeItemRemoveAll_nonVirtualControl() throws Exception {
+	assumeTrue(SwtTestUtil.isGTK, "control group for the GTK VIRTUAL removeAll tests");
+	Tree plain = new Tree(shell, SWT.NONE);
+	try {
+		TreeItem p = new TreeItem(plain, SWT.NONE);
+		p.setItemCount(5);
+		TreeItem old2 = p.getItem(2);
+		p.removeAll();
+		assertTrue(old2.isDisposed());
+		assertEquals(0, p.getItemCount());
+		assertEquals(0, p.getItems().length);
+		assertThrows(IllegalArgumentException.class, () -> p.getItem(0));
+		p.setItemCount(4);
+		assertEquals(4, p.getItemCount());
+		TreeItem fresh = p.getItem(2);
+		assertTrue(fresh != old2);
+		assertEquals(2, p.indexOf(fresh));
+
+		TreeItem dummy = new TreeItem(plain, SWT.NONE);
+		dummy.setItemCount(1);
+		dummy.removeAll();
+		TreeItem real = new TreeItem(dummy, SWT.NONE);
+		assertEquals(1, dummy.getItemCount());
+		assertSame(real, dummy.getItem(0));
+		TreeItem first = new TreeItem(dummy, SWT.NONE, 0);
+		assertEquals(2, dummy.getItemCount());
+		assertSame(first, dummy.getItem(0));
+		assertSame(real, dummy.getItem(1));
+
+		assertDisposeListenersSeeStockCoordinates(new TreeItem(plain, SWT.NONE), "SWT.NONE");
+		assertLeafExpansionRules(new TreeItem(plain, SWT.NONE), new TreeItem(plain, SWT.NONE), "SWT.NONE");
+	} finally {
+		plain.dispose();
+	}
+}
+
+/** Stock: front to back, a child before its descendants, and its Dispose listener sees the remaining rows. */
+private static void assertDisposeListenersSeeStockCoordinates(TreeItem p, String mode) {
+	p.setItemCount(10);
+	TreeItem c2 = p.getItem(2);
+	c2.setItemCount(4);
+	TreeItem g1 = c2.getItem(1);
+	c2.getText();
+	g1.getText();
+	List<TreeItem> order = new ArrayList<>();
+	int[] seen = {-1, -1};
+	c2.addListener(SWT.Dispose, event -> {
+		order.add(c2);
+		seen[0] = p.getItemCount();
+		seen[1] = p.indexOf(c2);
+	});
+	g1.addListener(SWT.Dispose, event -> order.add(g1));
+	p.removeAll();
+	assertEquals(List.of(c2, g1), order, mode);
+	assertArrayEquals(new int[] {8, 0}, seen, mode);
+	assertTrue(c2.isDisposed() && g1.isDisposed(), mode);
+	assertEquals(0, p.getItemCount(), mode);
+	assertFalse(p.getExpanded(), mode);
+}
+
+/** Stock: removeAll keeps the expanded state, and setExpanded does nothing on a leaf. */
+private static void assertLeafExpansionRules(TreeItem p, TreeItem q, String mode) {
+	p.setItemCount(3);
+	p.setExpanded(true);
+	p.removeAll();
+	assertTrue(p.getExpanded(), mode);
+	p.setExpanded(false);
+	assertTrue(p.getExpanded(), mode + ": a leaf keeps its expanded state");
+	q.setItemCount(3);
+	q.removeAll();
+	q.setExpanded(true);
+	assertFalse(q.getExpanded(), mode + ": a leaf cannot be expanded");
+}
+
+/** Counts SetData requests for children of the given parents while armed[0] is set; answers every request. */
+private static int[] countChildSetData(Tree tree, boolean[] armed, TreeItem... parents) {
+	int[] count = {0};
+	List<TreeItem> watched = List.of(parents);
+	tree.addListener(SWT.SetData, event -> {
+		TreeItem item = (TreeItem) event.item;
+		TreeItem parentItem = item.getParentItem();
+		if (armed[0] && parentItem != null && watched.contains(parentItem)) count[0]++;
+		item.setText("row " + event.index);
+	});
+	return count;
+}
+
+/** GTK default mode: a GtkTreeStore plus VirtualTreeTopology (GTK4 always, GTK3 unless the logical-native property is set). */
+private static boolean gtkDefaultMode(Tree tree) throws Exception {
+	if (!"gtk".equals(SWT.getPlatform())) return false;
+	Method logical = Tree.class.getDeclaredMethod("usesVirtualNativeModel");
+	logical.setAccessible(true);
+	return !((Boolean) logical.invoke(tree));
+}
+
+private static Object virtualTopologyOf(Tree tree) throws Exception {
+	Field topology = Tree.class.getDeclaredField("virtualTopology");
+	topology.setAccessible(true);
+	return topology.get(tree);
+}
+
+private static int materializedCount(Object topology) throws Exception {
+	Method method = topology.getClass().getDeclaredMethod("materializedCount");
+	method.setAccessible(true);
+	return (Integer) method.invoke(topology);
+}
+
+private static long topologyGeneration(Object topology) throws Exception {
+	Method method = topology.getClass().getDeclaredMethod("generation");
+	method.setAccessible(true);
+	return (Long) method.invoke(topology);
+}
+
+private static int gtkResidentChildCount(Tree tree, TreeItem item) throws Exception {
+	Method method = Tree.class.getDeclaredMethod("virtualResidentChildCount", TreeItem.class);
+	method.setAccessible(true);
+	return (Integer) method.invoke(tree, item);
+}
+
+private static long virtualVisibleRowCount(Tree tree) throws Exception {
+	Method method = Tree.class.getDeclaredMethod("virtualVisibleRowCount");
+	method.setAccessible(true);
+	return (Long) method.invoke(tree);
+}
+
+@Test
 public void test_setLinesVisibleZ() {
 	assertFalse(tree.getLinesVisible());
 	tree.setLinesVisible(true);
@@ -2695,6 +3316,31 @@ public void test_setTopItemLorg_eclipse_swt_widgets_TreeItem() {
 	} finally {
 		shell.setVisible (false);
 	}
+}
+
+/**
+ * getTopItem answers the row at the top of the tree, not the selected row. On GTK it answered the selected row while
+ * the vertical adjustment had the value cached by setTopItem (or its initial 0), although the first row was at the top.
+ */
+@Test
+public void test_getTopItemIsTheTopRowNotTheSelection() {
+	tree.removeAll();
+	TreeItem[] items = new TreeItem[30];
+	for (int i = 0; i < items.length; i++) {
+		items[i] = new TreeItem(tree, SWT.NONE);
+		items[i].setText("item " + i);
+	}
+	tree.setSize(200, 200);
+	shell.open();
+	SwtTestUtil.processEvents();
+	tree.setSelection(items[4]);
+	SwtTestUtil.processEvents();
+	assertTrue(items[4].getBounds().y + items[4].getBounds().height <= tree.getClientArea().height, "fixture: the selected row is on screen without scrolling");
+	assertSame(items[0], tree.getTopItem(), "an unscrolled tree with a selected row on screen");
+	tree.setTopItem(items[0]);
+	SwtTestUtil.processEvents();
+	assertSame(items[0], tree.getTopItem(), "setTopItem of the row already at the top, with another row selected");
+	assertTrue(items[0].getBounds().y < tree.getItemHeight(), "the first row is the top row on screen: " + items[0].getBounds());
 }
 
 @Test

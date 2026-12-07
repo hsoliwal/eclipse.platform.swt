@@ -450,8 +450,17 @@ int getBorderWidthInPixels () {
 	return 0;
 }
 
+/**
+ * The GtkSpinButton itself owns the visible entry frame.
+ */
 @Override
 long borderHandle () {
+	return handle;
+}
+
+/* Control.setBorderBevel restyles the GtkSpinButton entry frame. */
+@Override
+long borderBevelHandle () {
 	return handle;
 }
 

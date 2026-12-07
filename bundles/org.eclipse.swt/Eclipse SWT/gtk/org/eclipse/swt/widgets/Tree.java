@@ -126,6 +126,12 @@ public class Tree extends Composite {
 	boolean firstCompute = true;
 	boolean modelChanged;
 	boolean expandAll;
+	/** Bumped on every row insertion or removal to invalidate cached child counts */
+	int structureModCount;
+	private int cachedRootCount = -1;
+	private int cachedRootCountStamp = -1;
+	/* Child counts of the items of a non-VIRTUAL tree, in parent-owned lanes indexed by the item id (TreeItem.virtualId) */
+	private int [] cachedChildCounts, cachedChildCountStamps;
 	int drawState, drawFlags;
 	GdkRGBA background, foreground, drawForegroundRGBA;
 	/** The owner of the widget is responsible for drawing */
@@ -146,8 +152,29 @@ public class Tree extends Composite {
 	 * the model or send events to the application.
 	 */
 	boolean clearingModel;
+	/* The VirtualPageSource feeding this VIRTUAL tree through its host hooks (pageSourceHost), or null */
+	VirtualPageSource pageSource;
+	/** Facade-free answers given in paint callbacks (proof counter). */
+	int pagePaintAnswers;
+	/* calculateWidth measures a page-source row through the cell data functions: not a paint of that row */
+	boolean pageMeasuring;
+	/* Widest page-source row of a tree without columns measured since the last settle (applied when the queue drains). */
+	int pageWidest;
+	/*
+	 * Rows drawn without a facade that have children but no native child yet, as (parent facade or null, index):
+	 * after the paint each gets one native child row, so GTK draws its expander (applyPageExpanders).
+	 */
+	TreeItem [] pageExpanderParents = new TreeItem [8];
+	int [] pageExpanderIndices = new int [8];
+	int pageExpanderCount;
+	boolean pageExpandersScheduled;
+	Runnable pageExpanderRunnable;
 
 	private long headerCSSProvider;
+
+	static {
+		VirtualPageSource.treeHost = Tree::pageSourceHost;
+	}
 
 	static final int ID_COLUMN = 0;
 	static final int CHECKED_COLUMN = 1;
@@ -420,7 +447,7 @@ void bindVirtualTopology (int id, long parentIter, int childIndex) {
 
 int virtualChildCount (long parentIter) {
     if (virtualTopology == null) {
-        return GTK.gtk_tree_model_iter_n_children(modelHandle, parentIter);
+        return parentIter == 0 ? cachedRootChildCount () : GTK.gtk_tree_model_iter_n_children(modelHandle, parentIter);
     }
 	int parentId = virtualParentId (parentIter);
     if (virtualTopology.childCountKnown(parentId)) {
@@ -436,7 +463,50 @@ int virtualChildCount (TreeItem parentItem) {
 		int parentId = virtualItemId (parentItem);
 		if (virtualTopology.childCountKnown (parentId)) return virtualTopology.childCount (parentId);
 	}
+	if (virtualTopology == null && parentItem != null) {
+		return cachedChildCount (parentItem);
+	}
 	return virtualChildCount (parentItem == null ? 0 : parentItem.handle);
+}
+
+/*
+ * Child counts of a non-VIRTUAL tree; a VIRTUAL tree keeps its logical counts in virtualTopology and never comes
+ * here. The root count is kept in two ints and the count of each item in parent-owned lanes indexed by the item
+ * id. An entry is valid while its stamp equals structureModCount: structureChanged () runs right before every
+ * native row insertion or removal and when the model is replaced, so a GTK callback during the change already
+ * reads the store again. The clear in removeAll () removes the rows one by one: nothing is cached while it runs.
+ */
+int cachedRootChildCount () {
+    if (clearingModel) {
+        return GTK.gtk_tree_model_iter_n_children (modelHandle, 0);
+    }
+    if (cachedRootCountStamp == structureModCount) {
+        return cachedRootCount;
+    }
+	cachedRootCount = GTK.gtk_tree_model_iter_n_children (modelHandle, 0);
+	cachedRootCountStamp = structureModCount;
+	return cachedRootCount;
+}
+
+int cachedChildCount (TreeItem item) {
+	int id = item.virtualId;
+    if (clearingModel || id < 0) {
+        return GTK.gtk_tree_model_iter_n_children (modelHandle, item.handle);
+    }
+    if (cachedChildCountStamps != null && id < cachedChildCountStamps.length && cachedChildCountStamps [id] == structureModCount) {
+        return cachedChildCounts [id];
+    }
+	int count = GTK.gtk_tree_model_iter_n_children (modelHandle, item.handle);
+	if (cachedChildCountStamps == null || id >= cachedChildCountStamps.length) {
+		int length = Math.max (id + 1, items != null ? items.length : 0);
+		int known = cachedChildCountStamps == null ? 0 : cachedChildCountStamps.length;
+		cachedChildCounts = cachedChildCounts == null ? new int [length] : Arrays.copyOf (cachedChildCounts, length);
+		cachedChildCountStamps = cachedChildCountStamps == null ? new int [length] : Arrays.copyOf (cachedChildCountStamps, length);
+		Arrays.fill (cachedChildCountStamps, known, length, -1);
+	}
+	cachedChildCounts [id] = count;
+	cachedChildCountStamps [id] = structureModCount;
+	return count;
 }
 
 long virtualVisibleRowCount () {
@@ -517,6 +587,13 @@ void pinVirtualFacade (TreeItem item) {
 TreeItem exposeVirtualItem (TreeItem item) {
     if (item != null && virtualTopology != null) {
         pinVirtualFacade(item);
+		/*
+		 * With a page source, paint creates no facades (answerPageCell), so a facade handed to a caller is
+		 * filled now from the source, as the classic paint-time SetData would already have filled it.
+		 */
+		if (pageSource != null && !pageSource.paintRequest && currentItem == null && !item.isDisposed () && !item.isCachedState ()) {
+			checkData (item);
+		}
     }
 	return item;
 }
@@ -541,6 +618,7 @@ void ensureVirtualNativeChildren (long parentIter, int requiredExclusive) {
 			GTK.gtk_tree_model_iter_nth_child (modelHandle, anchor, parentIter, resident - 1);
 		}
 		for (int i = resident; i < target; i++) {
+			structureChanged ();
 			GTK.gtk_tree_store_insert_after (modelHandle, iter, parentIter, anchor);
 			GTK.gtk_tree_store_set (modelHandle, iter, ID_COLUMN, -1, -1);
 		}
@@ -672,6 +750,7 @@ void compactCollapsedVirtualChildren (TreeItem item) {
                 }
 				virtualTopology.forgetSubtree (id);
 			}
+			structureChanged ();
 			GTK.gtk_tree_store_remove (modelHandle, iter);
 		}
 	} finally {
@@ -2156,9 +2235,14 @@ static int checkStyle (int style) {
 @Override
 long cellDataProc (long tree_column, long cell, long tree_model, long iter, long data) {
 	virtualCallbackDepth++;
+	/* a SetData sent while a row is drawn is a paint request: the page source answers it without waiting */
+	VirtualPageSource source = pageSource;
+	boolean paintRequest = source != null && source.paintRequest;
+	if (source != null) source.paintRequest = true;
 	try {
 		return virtualCellDataProc (tree_column, cell, tree_model, iter, data);
 	} finally {
+		if (source != null) source.paintRequest = paintRequest;
 		virtualCallbackDepth--;
 		if (usesBoundedVirtualView () && virtualViewport != null
 				&& virtualResidencyGeneration != virtualViewport.generation ()) scheduleVirtualResidency ();
@@ -2174,6 +2258,7 @@ long virtualCellDataProc (long tree_column, long cell, long tree_model, long ite
 	 * See https://github.com/eclipse-platform/eclipse.platform.swt/issues/3329
 	 */
 	if (clearingModel) return 0;
+	if (pageSource != null && answerPageCell (tree_column, cell, iter)) return 0;
 	TreeItem item = _getItem (iter);
 	if (usesBoundedVirtualView ()) OS.g_object_set (cell, Converter.wcsToMbcs ("visible", true), item != null, 0);
 	if (item == null || item.isDisposed()) return 0;
@@ -2332,6 +2417,7 @@ boolean checkData (TreeItem item) {
         return true;
     }
 	if ((style & SWT.VIRTUAL) != 0) {
+		VirtualPageSource source = pageSource;
 		pinVirtualFacade (item);
 		virtualFlag (item, VirtualItemState.CACHED, true);
 		TreeItem parentItem = item.getParentItem ();
@@ -2363,8 +2449,280 @@ boolean checkData (TreeItem item) {
         if (item.isDisposed()) {
             return false;
         }
+		/* A row answered with a placeholder is asked again until its block is loaded. */
+		if (source != null && source == pageSource && source.answeredPlaceholder) virtualFlag (item, VirtualItemState.CACHED, false);
 	}
 	return true;
+}
+
+/*
+ * VirtualPageSource hooks of a VIRTUAL tree in the native store model (the SetData and expand paths): paint
+ * answers rows without a facade from the source's block store, a facade handed to a caller is filled at once
+ * (exposeVirtualItem), and a block that arrives re-asks its facades and redraws. As on win32 the tree keeps its
+ * facades (pageSourceRelease releases none). A tree in the logical native model (usesVirtualNativeModel) gets no
+ * host: the source then works through the public API (SetData and clear), as on a platform without hooks.
+ */
+VirtualPageHost pageSourceHost () {
+	if (usesVirtualNativeModel ()) return null;
+	return new VirtualPageHost () {
+		@Override
+		public void pageSourceAttached (VirtualPageSource source) {
+			pageSource = source;
+		}
+
+		@Override
+		public void pageSourceRefresh (Item parent, int start, int end) {
+			refreshPageRows ((TreeItem) parent, start, end);
+		}
+
+		@Override
+		public int pageSourceRelease (int keepStart, int keepEnd) {
+			return 0;
+		}
+
+		@Override
+		public void pageSourceChildrenLoading (Item parent, boolean loading) {
+			if (!(parent instanceof TreeItem item) || item.isDisposed ()) return;
+			virtualFlag (item, VirtualItemState.CHILDREN_LOADING, loading);
+			if (!loading) virtualFlag (item, VirtualItemState.CHILDREN_KNOWN, true);
+			if (!isDisposed ()) GTK.gtk_widget_queue_draw (handle);
+		}
+
+		@Override
+		public void pageSourceSettled () {
+			if (pageWidest > 0 && !isDisposed ()) {
+				applyPageScrollWidth (pageWidest);
+				pageWidest = 0;
+			}
+		}
+	};
+}
+
+/** Paint callbacks that would hand an item to application code need a facade. */
+boolean pagePaintNeedsFacade () {
+	return hooks (SWT.MeasureItem) || hooks (SWT.EraseItem) || hooks (SWT.PaintItem);
+}
+
+/** The id of a native row (its id column): -1 for a row that never had a facade. */
+int pageRowId (long iter) {
+	int [] value = new int [1];
+	GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, value, -1);
+	return value [0];
+}
+
+/** The facade of a native row, or null when the row has none. */
+TreeItem pageFacade (long iter) {
+	int id = pageRowId (iter);
+	return id >= 0 && id < items.length ? items [id] : null;
+}
+
+/*
+ * Answers a cell of a row without a facade from the page source, with the default attributes of a row, as the
+ * facade would: unchecked, no image, default colours and font, the loaded text (or the placeholder; the first child
+ * of a node whose children are loading reads the source's loading text). A row on screen asks for its block; a row
+ * only measured reads what is loaded. A row on screen that has children gets its native expander after the paint
+ * (queuePageExpander), and one near the end of the native rows grows them (requestPageFrontier). Returns false when
+ * the row or its parent row has a facade-dependent state, or a paint listener needs a facade: the classic path runs.
+ */
+boolean answerPageCell (long tree_column, long cell, long iter) {
+	if ((style & SWT.VIRTUAL) == 0 || usesVirtualNativeModel () || virtualTopology == null || pagePaintNeedsFacade ()) return false;
+	/* only a row that never had a facade: a row with an id keeps its state (check bits, ...) with that id */
+	if (pageRowId (iter) != -1) return false;
+	long path = GTK.gtk_tree_model_get_path (modelHandle, iter);
+	if (path == 0) return false;
+	TreeItem parent = null;
+	int index;
+	boolean shown;
+	try {
+		int depth = GTK.gtk_tree_path_get_depth (path);
+		if (depth <= 0) return false;
+		int [] indices = new int [depth];
+		C.memmove (indices, GTK.gtk_tree_path_get_indices (path), 4L * depth);
+		index = indices [depth - 1];
+		shown = pageRowShown (path);
+		if (depth > 1) {
+			long parentIter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+			if (parentIter == 0) return false;
+			try {
+				if (!GTK.gtk_tree_model_iter_parent (modelHandle, parentIter, iter)) return false;
+				parent = pageFacade (parentIter);
+			} finally {
+				OS.g_free (parentIter);
+			}
+			/* a row whose parent row has no facade is not reached through the page source's nodes */
+			if (parent == null || parent.isDisposed ()) return false;
+		}
+	} finally {
+		GTK.gtk_tree_path_free (path);
+	}
+	pagePaintAnswers++;
+	if (GTK.GTK_IS_CELL_RENDERER_TOGGLE (cell)) {
+		OS.g_object_set (cell, OS.active, false, 0);
+		OS.g_object_set (cell, OS.inconsistent, false, 0);
+		return true;
+	}
+	OS.g_object_set (cell, OS.cell_background_rgba, (GdkRGBA) null, 0);
+	if (GTK.GTK_IS_CELL_RENDERER_PIXBUF (cell)) {
+		OS.g_object_set (cell, OS.pixbuf, 0L, 0);
+		return true;
+	}
+	if (!GTK.GTK_IS_CELL_RENDERER_TEXT (cell)) return true;
+	GTK.gtk_cell_renderer_set_fixed_size (cell, -1, -1);
+	int column = 0;
+	for (int i = 0; i < columnCount; i++) {
+		if (columns [i] != null && columns [i].handle == tree_column) {
+			column = i;
+			break;
+		}
+	}
+	String string;
+	if (parent != null && index == 0 && virtualFlag (parent, VirtualItemState.CHILDREN_LOADING)) {
+		string = pageSource.loadingText ();
+	} else if (shown && !pageMeasuring) {
+		string = pageSource.treePaintText (parent, index, column);
+		if (string != null && pageSource.treePaintExpandable (parent, index)) queuePageExpander (parent, index);
+		requestPageFrontier (parent, index);
+	} else {
+		string = pageSource.treeRowText (parent, index, column);
+	}
+	OS.g_object_set (cell, OS.text, Converter.wcsToMbcs (string == null ? pageSource.placeholder () : string, true), 0);
+	OS.g_object_set (cell, OS.foreground_rgba, (GdkRGBA) null, 0);
+	OS.g_object_set (cell, OS.font_desc, 0L, 0);
+	return true;
+}
+
+/*
+ * Whether the row of a model path is on screen: the tree is mapped, the cell data call is not a measurement, and
+ * the row's background area meets the visible rows (bin window coordinates).
+ */
+boolean pageRowShown (long path) {
+	if (pageMeasuring || !GTK.gtk_widget_get_mapped (handle)) return false;
+	GdkRectangle row = new GdkRectangle (), visible = new GdkRectangle ();
+	GTK.gtk_tree_view_get_background_area (handle, path, 0, row);
+	GTK.gtk_tree_view_get_visible_rect (handle, visible);
+	return row.y + row.height > 0 && row.y < visible.height;
+}
+
+void queuePageExpander (TreeItem parent, int index) {
+	for (int i = 0; i < pageExpanderCount; i++) {
+		if (pageExpanderParents [i] == parent && pageExpanderIndices [i] == index) return;
+	}
+	if (pageExpanderCount == pageExpanderIndices.length) {
+		pageExpanderParents = Arrays.copyOf (pageExpanderParents, pageExpanderCount * 2);
+		pageExpanderIndices = Arrays.copyOf (pageExpanderIndices, pageExpanderCount * 2);
+	}
+	pageExpanderParents [pageExpanderCount] = parent;
+	pageExpanderIndices [pageExpanderCount++] = index;
+	if (pageExpandersScheduled) return;
+	pageExpandersScheduled = true;
+	if (pageExpanderRunnable == null) pageExpanderRunnable = this::applyPageExpanders;
+	display.asyncExec (pageExpanderRunnable);
+}
+
+/*
+ * After the paint (the model must not change while GtkTreeView draws): each queued row that still has no facade and
+ * no native child gets one native child row without an id, as a collapsed branch's frontier holds one (setItemCount),
+ * so GTK draws its expander without a TreeItem. Its facade, created when the row is expanded or read, then counts
+ * that row as resident.
+ */
+void applyPageExpanders () {
+	pageExpandersScheduled = false;
+	int count = pageExpanderCount;
+	pageExpanderCount = 0;
+	if (isDisposed () || pageSource == null) {
+		Arrays.fill (pageExpanderParents, 0, count, null);
+		return;
+	}
+	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+	long child = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+	try {
+		if (iter == 0 || child == 0) return;
+		for (int i = 0; i < count; i++) {
+			TreeItem parent = pageExpanderParents [i];
+			if (parent != null && parent.isDisposed ()) continue;
+			long parentIter = parent == null ? 0 : parent.handle;
+			if (!GTK.gtk_tree_model_iter_nth_child (modelHandle, iter, parentIter, pageExpanderIndices [i])) continue;
+			if (pageRowId (iter) != -1 || GTK.gtk_tree_model_iter_children (modelHandle, child, iter)) continue;
+			structureChanged ();
+			GTK.gtk_tree_store_insert_after (modelHandle, child, iter, 0);
+			GTK.gtk_tree_store_set (modelHandle, child, ID_COLUMN, -1, -1);
+		}
+	} finally {
+		Arrays.fill (pageExpanderParents, 0, count, null);
+		if (iter != 0) OS.g_free (iter);
+		if (child != 0) OS.g_free (child);
+	}
+}
+
+/*
+ * The frontier of rows drawn without a facade: a row near the end of its parent's native rows grows them by one
+ * chunk after the paint, as requestVirtualFrontier does for a facade.
+ */
+void requestPageFrontier (TreeItem parent, int index) {
+	int parentId = parent == null ? VirtualTreeTopology.ROOT : virtualItemId (parent);
+	if (!virtualTopology.childCountKnown (parentId)) return;
+	int logicalCount = virtualTopology.childCount (parentId);
+	int resident = GTK.gtk_tree_model_iter_n_children (modelHandle, parent == null ? 0 : parent.handle);
+	if (resident >= logicalCount || index < Math.max (0, resident - VIRTUAL_FRONTIER_TRIGGER)) return;
+	int key = parentId + 1;
+	if (!virtualFrontierPending.add (key)) return;
+	display.asyncExec (() -> {
+		virtualFrontierPending.remove (key);
+		if (isDisposed () || virtualTopology == null || !virtualTopology.childCountKnown (parentId)) return;
+		long currentParent = 0;
+		if (parent != null) {
+			if (parent.isDisposed () || !parent.getExpanded ()) return;
+			currentParent = parent.handle;
+		}
+		int current = GTK.gtk_tree_model_iter_n_children (modelHandle, currentParent);
+		ensureVirtualNativeChildren (currentParent, Math.min (virtualTopology.childCount (parentId), current + VIRTUAL_FRONTIER_CHUNK));
+	});
+}
+
+/*
+ * A block arrived for rows [start, end] of parent: its facades are asked again and the rows drawn again (rows
+ * without a facade read the store when drawn). In a tree without columns, column 0 is fixed width and grows only
+ * through setScrollWidth, which rows drawn without a facade never reach: their loaded widths are measured here, as
+ * calculateWidth measures a row, and the widest is applied once the source's queue drains (pageSourceSettled).
+ */
+void refreshPageRows (TreeItem parent, int start, int end) {
+	if (isDisposed () || usesVirtualNativeModel () || (parent != null && parent.isDisposed ())) return;
+	long parentIter = parent == null ? 0 : parent.handle;
+	end = Math.min (end, GTK.gtk_tree_model_iter_n_children (modelHandle, parentIter) - 1);
+	if (start < 0 || start > end) return;
+	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+	if (iter == 0) return;
+	try {
+		boolean measure = columnCount == 0 && currentItem == null && !pagePaintNeedsFacade ();
+		long column = measure ? GTK.gtk_tree_view_get_column (handle, 0) : 0;
+		boolean valid = GTK.gtk_tree_model_iter_nth_child (modelHandle, iter, parentIter, start);
+		for (int i = start; valid && i <= end; i++, valid = GTK.gtk_tree_model_iter_next (modelHandle, iter)) {
+			TreeItem item = pageFacade (iter);
+			if (item != null) {
+				if (item != currentItem && !item.isDisposed ()) virtualFlag (item, VirtualItemState.CACHED, false);
+			} else if (column != 0 && pageSource.treeRowText (parent, i, 0) != null) {
+				boolean measuring = pageMeasuring;
+				pageMeasuring = true;
+				try {
+					pageWidest = Math.max (pageWidest, calculateWidth (column, iter, false));
+				} finally {
+					pageMeasuring = measuring;
+				}
+			}
+		}
+	} finally {
+		OS.g_free (iter);
+	}
+	if (currentItem == null) GTK.gtk_widget_queue_draw (handle);
+}
+
+/* Same arithmetic as setScrollWidth (long, TreeItem) for a measured row width. */
+void applyPageScrollWidth (int width) {
+	if (columnCount != 0) return;
+	long column = GTK.gtk_tree_view_get_column (handle, 0);
+	if (column != 0 && GTK.gtk_tree_view_column_get_fixed_width (column) < width) {
+		GTK.gtk_tree_view_column_set_fixed_width (column, width);
+	}
 }
 
 @Override
@@ -2969,6 +3327,7 @@ void copyModel (long oldModel, int oldStart, long newModel, int newStart, long o
             if (newIterator == 0) {
                 error(SWT.ERROR_NO_HANDLES);
             }
+			structureChanged ();
 			GTK.gtk_tree_store_append (newModel, newIterator, newParent);
 			GTK.gtk_tree_model_get (oldModel, iter, ID_COLUMN, intBuffer, -1);
 			int index = intBuffer[0];
@@ -3008,6 +3367,7 @@ void copyModel (long oldModel, int oldStart, long newModel, int newStart, long o
 		for (int i = 0; i < oldItems.length; i++) {
 			long oldItem = oldItems [i];
 			if (oldItem != 0) {
+				structureChanged ();
 				GTK.gtk_tree_store_remove (oldModel, oldItem);
 				OS.g_free (oldItem);
 			}
@@ -3086,13 +3446,7 @@ void createColumn (TreeColumn column, int index) {
 		column.handle = columnHandle;
 		column.modelIndex = modelIndex;
 	}
-	if (!searchEnabled () || usesVirtualNativeModel ()) {
-		GTK.gtk_tree_view_set_search_column (handle, -1);
-	} else {
-		/* Set the search column whenever the model changes */
-		int firstColumn = columnCount == 0 ? FIRST_COLUMN : columns [0].modelIndex;
-		GTK.gtk_tree_view_set_search_column (handle, firstColumn + CELL_TEXT);
-	}
+	updateSearchColumn ();
 }
 
 @Override
@@ -3311,6 +3665,15 @@ void createItem (TreeColumn column, int index) {
 	updateHeaderCSS();
 }
 
+void structureChanged () {
+    if (++structureModCount < 0) {
+        /* never reuse a stamp: after a wrap-around every cached count is forgotten */
+        structureModCount = 0;
+        cachedRootCountStamp = -1;
+        cachedChildCounts = cachedChildCountStamps = null;
+    }
+}
+
 /**
  * The fastest way to insert many items is documented in {@link TreeItem#TreeItem(org.eclipse.swt.widgets.Tree,int,int)}
  * and {@link TreeItem#setItemCount}
@@ -3351,10 +3714,12 @@ void createItem (TreeItem item, long parentIter, int index) {
 	if (index == 0) {
 		item.handle = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
 		if (item.handle == 0) error (SWT.ERROR_NO_HANDLES);
+		structureChanged ();
 		GTK.gtk_tree_store_prepend (modelHandle, item.handle, parentIter);
 	} else if (index == -1) {
 		item.handle = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
 		if (item.handle == 0) error (SWT.ERROR_NO_HANDLES);
+		structureChanged ();
 		GTK.gtk_tree_store_append (modelHandle, item.handle, parentIter);
 	} else {
 		int count = GTK.gtk_tree_model_iter_n_children (modelHandle, parentIter);
@@ -3362,14 +3727,20 @@ void createItem (TreeItem item, long parentIter, int index) {
 		item.handle = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
 		if (item.handle == 0) error (SWT.ERROR_NO_HANDLES);
 		if (index == count) {
+			structureChanged ();
 			GTK.gtk_tree_store_append (modelHandle, item.handle, parentIter);
 		} else {
+			structureChanged ();
 			GTK.gtk_tree_store_insert (modelHandle, item.handle, parentIter, index);
 		}
 	}
 
 	int id = getId (item.handle, false);
 	items [id] = item;
+	if (virtualTopology == null) {
+		/* the child count lane of a non-VIRTUAL item (cachedChildCount) is indexed by its id */
+		item.virtualId = id;
+	}
 	if (virtualTopology != null) {
 		item.virtualId = id;
 		virtualTopology.insertCoordinate (topologyParentId, logicalIndex, id);
@@ -3675,13 +4046,7 @@ void destroyItem (TreeColumn column) {
 			createRenderers (firstColumn.handle, firstColumn.modelIndex, true, firstColumn.style);
 		}
 	}
-	if (!searchEnabled () || usesVirtualNativeModel ()) {
-		GTK.gtk_tree_view_set_search_column (handle, -1);
-	} else {
-		/* Set the search column whenever the model changes */
-		int firstColumn = columnCount == 0 ? FIRST_COLUMN : columns [0].modelIndex;
-		GTK.gtk_tree_view_set_search_column (handle, firstColumn + CELL_TEXT);
-	}
+	updateSearchColumn ();
 }
 
 
@@ -3712,6 +4077,7 @@ void destroyItem (TreeItem item) {
 	}
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+	structureChanged ();
 	GTK.gtk_tree_store_remove (modelHandle, item.handle);
 	OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 	if (virtualTopology != null && topologyId >= 0) virtualTopology.releaseSubtree (topologyId);
@@ -4018,6 +4384,15 @@ GdkRGBA getContextColorGdkRGBA () {
 }
 
 TreeItem getFocusItem () {
+	return getFocusItem (false);
+}
+
+/*
+ * The item of the cursor row. A row that the page source drew without a facade (id -1) has none: with materialize,
+ * one is created and filled from the source (exposeVirtualItem), because the event about to be sent carries the row's
+ * item; without it, the answer is null, as for any row without a facade.
+ */
+TreeItem getFocusItem (boolean materialize) {
 	if (usesBoundedVirtualView ()) {
 		if (virtualFocusId < 0 || !virtualTopology.contains (virtualFocusId)) {
 			TreeItem nativeFocus = virtualNativeCursorItem ();
@@ -4037,7 +4412,9 @@ TreeItem getFocusItem () {
 		GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, index, -1);
         if (index [0] != -1) {
             item = items [index [0]];
-        } //TODO should we be creating this item when index is -1?
+        } else if (materialize) {
+			item = exposeVirtualItem (_getItem (iter));
+		}
 	}
 	OS.g_free (iter);
 	GTK.gtk_tree_path_free (path [0]);
@@ -4435,22 +4812,7 @@ public TreeItem getParentItem () {
 }
 
 long getPixbufRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-    if (list == 0) {
-        return 0;
-    }
-	long originalList = list;
-	long pixbufRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_PIXBUF (renderer)) {
-			pixbufRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return pixbufRenderer;
+	return CellRenderers.getPixbufRenderer (column);
 }
 
 /**
@@ -4641,22 +5003,7 @@ public int getSortDirection () {
 }
 
 long getTextRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-    if (list == 0) {
-        return 0;
-    }
-	long originalList = list;
-	long textRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_TEXT (renderer)) {
-			textRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return textRenderer;
+	return CellRenderers.getTextRenderer (column);
 }
 
 /**
@@ -4711,7 +5058,13 @@ public TreeItem getTopItem () {
 	}
 	OS.g_free (iter);
 	GTK.gtk_tree_path_free (path [0]);
+	/*
+	 * The cache only bridges setTopItem until GTK has scrolled: once the adjustment has moved, the cached value is
+	 * where the view was before that scroll, not where topItem is at the top. It no longer applies, so a later scroll
+	 * back to that value reads the native top row too.
+	 */
 	topItem = item;
+	cachedAdjustment = Double.NaN;
 	if (virtualViewport != null && item != null) {
 		updateVirtualViewportGeometry ();
 		virtualViewport.setTopMaterializedId (virtualItemId (item));
@@ -4721,41 +5074,22 @@ public TreeItem getTopItem () {
 
 TreeItem _getCachedTopItem() {
 	/*
-	 *  Check to see if the selected item is also the topItem. If it is, that means topItem is
-	 *  in sync with the GTK view. If not, the real top item should be the last selected item, which is caused
-	 *  by setSelection().
+	 * The vertical adjustment still has the value setTopItem cached before GTK scrolls (on its next frame), or the
+	 * initial 0 when setTopItem was never called. getTopItem drops the cache when it reads a moved adjustment; a scroll
+	 * away and back to the cached value with no getTopItem call in between still finds it. The item setTopItem asked
+	 * for is the top row, or becomes it when GTK scrolls; it already is when no scroll was needed. Without one, an
+	 * unscrolled tree's top row is its first item.
+	 * The selection does not tell the top row: a selected row that is already on screen is not scrolled to the top
+	 * (setSelection only shows it), and answering it reported a row lower down as the top row.
 	 */
-	long treeSelect = GTK.gtk_tree_view_get_selection(handle);
-	long list = GTK.gtk_tree_selection_get_selected_rows(treeSelect, null);
-	TreeItem treeSelection = null;
-	if (list != 0) {
-		long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
-		long data = OS.g_list_data (list);
-		if (GTK.gtk_tree_model_get_iter (viewModel (), iter, data)) {
-			treeSelection = _getItem (iter);
-		}
-		OS.g_free (iter);
-		GTK.gtk_tree_path_free (data);
-		if (topItem == treeSelection) {
-			return topItem;
-		}
-		else {
-			return treeSelection;
-		}
-	} else {
-		if (topItem == null) {
-			// if topItem isn't set and there is nothing selected, topItem is the first item on the Tree
-			TreeItem item = null;
-			long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof());
-			if (GTK.gtk_tree_model_get_iter_first (modelHandle, iter)) {
-				item = _getItem (iter);
-			}
-			OS.g_free (iter);
-			return item;
-		} else {
-			return topItem;
-		}
+	if (topItem != null) return topItem;
+	TreeItem item = null;
+	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof());
+	if (GTK.gtk_tree_model_get_iter_first (modelHandle, iter)) {
+		item = _getItem (iter);
 	}
+	OS.g_free (iter);
+	return item;
 }
 
 @Override
@@ -5038,7 +5372,9 @@ long gtk3_key_press_event (long widget, long event) {
 void sendTreeDefaultSelection() {
 
 	//Note, similar DefaultSelectionHandling in SWT List/Table/Tree
-	TreeItem treeItem = getFocusItem ();
+	/* as for Selection (gtk_changed): no facade for nobody, a filled one for a listener */
+	if (pageSource != null && !hooks (SWT.DefaultSelection) && !filters (SWT.DefaultSelection)) return;
+	TreeItem treeItem = getFocusItem (pageSource != null);
     if (treeItem == null) {
         return;
     }
@@ -5107,7 +5443,13 @@ long gtk_changed (long widget) {
 	captureVirtualSelection ();
 	notifyVirtualAccessibleSelection ();
 	notifyVirtualAccessibleFocus ();
-	TreeItem item = getFocusItem ();
+	/*
+	 * With a page source the rows are drawn without facades; a selection change that no listener receives (such as
+	 * GTK selecting the cursor row of a SINGLE tree when it takes focus) creates none.
+	 */
+	if (pageSource != null && !hooks (SWT.Selection) && !filters (SWT.Selection)) return 0;
+	/* a listener receives the row's item: a row drawn without a facade gets one now, filled from the source */
+	TreeItem item = getFocusItem (pageSource != null);
 	if (item != null) {
 		pinVirtualFacade (item);
 		Event event = new Event ();
@@ -5240,7 +5582,8 @@ long gtk_row_has_child_toggled (long model, long path, long iter) {
 	*/
 	int [] index = new int [1];
 	GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, index, -1);
-    if (index [0] >= items.length) {
+	/* a row without an id (never a facade, such as a page-source row given its expander child) has no expanded state */
+    if (index [0] < 0 || index [0] >= items.length) {
         return 0;
     }
 	TreeItem item = items [index [0]];
@@ -5311,6 +5654,16 @@ void syncVirtualTopRowFromNative () {
         if (!GTK.gtk_tree_model_get_iter(viewModel (), iter, path [0])) {
             return;
         }
+		/*
+		 * A row the page source drew without a facade (id -1) gets none just to follow a scroll (the wheel handler
+		 * calls this on every scroll): its coordinate gives the viewport's top row, so the facades stay those that
+		 * a caller or a listener asked for.
+		 */
+		if (pageSource != null && pageRowId (iter) == -1) {
+			long row = pageVisibleRow (path [0], iter);
+			if (row >= 0) virtualViewport.setTopRow (row);
+			return;
+		}
 		TreeItem item = _getItem (iter);
         if (item == null || item.isDisposed()) {
             return;
@@ -5321,6 +5674,34 @@ void syncVirtualTopRowFromNative () {
 		OS.g_free (iter);
 		GTK.gtk_tree_path_free (path [0]);
 	}
+}
+
+/*
+ * The visible row of a native row that has no facade: its index under its parent, a root or a row with a facade (a row
+ * without one is never expanded), through the visible projection. -1 when the parent has no facade or its child count
+ * is not known in the topology.
+ */
+long pageVisibleRow (long path, long iter) {
+	int depth = GTK.gtk_tree_path_get_depth (path);
+	if (depth <= 0) return -1;
+	int [] indices = new int [depth];
+	C.memmove (indices, GTK.gtk_tree_path_get_indices (path), 4L * depth);
+	int parentId = VirtualTreeTopology.ROOT;
+	if (depth > 1) {
+		long parentIter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+		if (parentIter == 0) return -1;
+		try {
+			if (!GTK.gtk_tree_model_iter_parent (modelHandle, parentIter, iter)) return -1;
+			TreeItem parent = pageFacade (parentIter);
+			if (parent == null || parent.isDisposed ()) return -1;
+			parentId = virtualItemId (parent);
+		} finally {
+			OS.g_free (parentIter);
+		}
+	}
+	int index = indices [depth - 1];
+	if (!virtualTopology.childCountKnown (parentId) || index >= virtualTopology.childCount (parentId)) return -1;
+	return virtualProjection.visibleIndexOfCoordinate (parentId, index);
 }
 
 long virtualViewportTopRow () {
@@ -5392,10 +5773,9 @@ long gtk_test_collapse_row (long tree, long iter, long path) {
 		}
 		return 1;
 	}
-	int [] index = new int [1];
-	GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, index, -1);
-	TreeItem item = items [index [0]];
-	pinVirtualFacade (item);
+	/* a row expanded without its facade (GTK's recursive expand of a page-source row) gets one here */
+	TreeItem item = exposeVirtualItem (_getItem (iter));
+	if (item == null || item.isDisposed ()) return 1;
 	Event event = new Event ();
 	event.item = item;
 	boolean oldModelChanged = modelChanged;
@@ -5458,10 +5838,12 @@ long gtk_test_expand_row (long tree, long iter, long path) {
 		}
 		return 1;
 	}
-	int [] index = new int [1];
-	GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, index, -1);
-	TreeItem item = items [index [0]];
-	pinVirtualFacade (item);
+	/*
+	 * A row the page source drew has no facade yet (its id is -1): expanding it creates the facade, which
+	 * exposeVirtualItem fills (its child count) before its children are restored and the Expand listeners run.
+	 */
+	TreeItem item = exposeVirtualItem (_getItem (iter));
+	if (item == null || item.isDisposed ()) return 1;
 	restoreVirtualChildren (item);
 	Event event = new Event ();
 	event.item = item;
@@ -5516,7 +5898,8 @@ long gtk_toggled (long renderer, long pathStr) {
 	TreeItem item = null;
 	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof());
 	if (GTK.gtk_tree_model_get_iter (viewModel (), iter, path)) {
-		item = _getItem (iter);
+		/* a row drawn without a facade gets one, filled from the source before its check state toggles */
+		item = exposeVirtualItem (_getItem (iter));
 	}
 	OS.g_free (iter);
 	GTK.gtk_tree_path_free (path);
@@ -5843,6 +6226,7 @@ void releaseChildren (boolean destroy) {
 		}
 		items = null;
 	}
+	cachedChildCounts = cachedChildCountStamps = null;
     if (virtualTopology != null) {
         virtualTopology.clear();
     }
@@ -5916,6 +6300,10 @@ void remove (long parentIter, int start, int end) {
 	if (!(0 <= start && start <= end && end < itemCount)) {
 		error (SWT.ERROR_INVALID_RANGE);
 	}
+	int topologyParentId = virtualTopology != null ? virtualParentId (parentIter) : VirtualTreeTopology.ROOT;
+	/* the root (null), or the parent facade in its slot, captured before any Dispose listener runs */
+	TreeItem topologyParent = parentIter == 0 || topologyParentId < 0 || topologyParentId >= items.length ? null : items [topologyParentId];
+	int placeholders = 0;
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
     if (iter == 0) {
@@ -5928,6 +6316,8 @@ void remove (long parentIter, int start, int end) {
 			GTK.gtk_tree_model_get (modelHandle, iter, ID_COLUMN, value, -1);
 			TreeItem item = value [0] != -1 ? items [value [0]] : null;
 			if (item != null && !item.isDisposed ()) {
+				virtualResidentRowsRemoved (topologyParent, topologyParentId, start, placeholders);
+				placeholders = 0;
 				/*
 				 * Bug 182598 - assertion failed in gtktreestore.c
 				 * Removing an item while its data is being set will invalidate
@@ -5939,13 +6329,58 @@ void remove (long parentIter, int start, int end) {
 				item.dispose ();
 			} else {
 				OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+				structureChanged ();
 				GTK.gtk_tree_store_remove (modelHandle, iter);
 				OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+				placeholders++;
 			}
 		}
 	} finally {
+		virtualResidentRowsRemoved (topologyParent, topologyParentId, start, placeholders);
 		OS.g_free (iter);
 	}
+}
+
+/*
+ * In the native store (not usesVirtualNativeModel) the rows of a VIRTUAL parent are the resident prefix
+ * [0, resident) of its logical children, so a placeholder row (ID_COLUMN -1, or an id without a facade)
+ * that leaves the GtkTreeStore without destroyItem () is also the logical child at that coordinate.
+ * Remove that run of coordinates in one splice, before the next facade is disposed and when the loop
+ * ends or throws, so counts, sibling indices and later facade bindings follow the native rows exactly.
+ * Topology bookkeeping only: no row is created, no facade materialised and no SetData requested.
+ */
+void virtualResidentRowsRemoved (TreeItem item, int parentId, int childIndex, int count) {
+	if (count <= 0 || !virtualNativeParentLive (item, parentId)) return;
+	if (!virtualTopology.childCountKnown (parentId)) return;
+	int logicalCount = virtualTopology.childCount (parentId);
+	if (childIndex >= logicalCount) return;
+	virtualTopology.spliceCoordinates (parentId, childIndex, Math.min (count, logicalCount - childIndex), 0);
+}
+
+/*
+ * TreeItem.removeAll in the native store: once its resident rows are gone, the cold logical tail (never a
+ * native row) and any slot left without a facade go too, so getItemCount () answers 0 like the stock
+ * GtkTreeStore and no frontier, expansion or insertion re-creates the removed children as placeholders.
+ * Only for the same live owner and slot (compare win32 TreeItem.removeAll).
+ */
+void virtualChildrenRemoved (TreeItem item, int parentId) {
+	if (item == null || !virtualNativeParentLive (item, parentId)) return;
+	if (virtualTopology.childCountKnown (parentId) || virtualTopology.firstMaterializedChildId (parentId) >= 0) {
+		virtualTopology.setChildCount (parentId, 0);
+	}
+}
+
+/*
+ * The one guard of virtualResidentRowsRemoved and virtualChildrenRemoved: a live VIRTUAL tree in the native store,
+ * and a parent that is still the one the caller started with, either the root (item null, parentId ROOT) or the
+ * live facade item in its own slot (same owner, items [parentId] == item, slot in the topology). Once a listener
+ * disposed the parent or another item reused its slot, every later call is a no-op.
+ */
+boolean virtualNativeParentLive (TreeItem item, int parentId) {
+	if (virtualTopology == null || usesVirtualNativeModel () || isDisposed ()) return false;
+	if (item == null) return parentId == VirtualTreeTopology.ROOT;
+	return parentId >= 0 && !item.isDisposed () && item.parent == this && items != null
+			&& parentId < items.length && items [parentId] == item && virtualTopology.contains (parentId);
 }
 
 /**
@@ -5990,6 +6425,7 @@ public void removeAll () {
 	 */
 	clearingModel = true;
 	try {
+		structureChanged ();
 		GTK.gtk_tree_store_clear (modelHandle);
 	} finally {
 		clearingModel = false;
@@ -6004,18 +6440,13 @@ public void removeAll () {
         }
 	}
 	items = new TreeItem[4];
+	cachedChildCounts = cachedChildCountStamps = null;
 	if (virtualTopology != null) {
 		virtualTopology.clear ();
 		virtualTopology.setChildCount (VirtualTreeTopology.ROOT, 0);
 	}
 
-	if (!searchEnabled () || usesVirtualNativeModel ()) {
-		GTK.gtk_tree_view_set_search_column (handle, -1);
-	} else {
-		/* Set the search column whenever the model changes */
-		int firstColumn = columnCount == 0 ? FIRST_COLUMN : columns [0].modelIndex;
-		GTK.gtk_tree_view_set_search_column (handle, firstColumn + CELL_TEXT);
-	}
+	updateSearchColumn ();
 }
 
 /**
@@ -6541,11 +6972,18 @@ void reskinChildren (int flags) {
 	super.reskinChildren (flags);
 }
 boolean searchEnabled () {
-    /* Disable searching when using VIRTUAL or NO_SEARCH */
-    if ((style & SWT.VIRTUAL) != 0 || (style & SWT.NO_SEARCH) != 0) {
-        return false;
-    }
-	return true;
+	/* Disable searching when using VIRTUAL or NO_SEARCH */
+	return (style & (SWT.VIRTUAL | SWT.NO_SEARCH)) == 0;
+}
+
+private void updateSearchColumn () {
+	if (!searchEnabled () || usesVirtualNativeModel ()) {
+		GTK.gtk_tree_view_set_search_column (handle, -1);
+	} else {
+		/* Set the search column whenever the model changes */
+		int firstColumn = columnCount == 0 ? FIRST_COLUMN : columns [0].modelIndex;
+		GTK.gtk_tree_view_set_search_column (handle, firstColumn + CELL_TEXT);
+	}
 }
 /**
  * Display a mark indicating the point at which an item will be inserted.
@@ -7019,6 +7457,7 @@ void setModel (long newModel) {
 	if (virtualViewModel != 0) display.removeWidget (virtualViewModel);
 	OS.g_object_unref (modelHandle);
 	modelHandle = newModel;
+	structureChanged ();
 	display.addWidget (modelHandle, this);
 	if (virtualViewModel != 0) display.addWidget (virtualViewModel, this);
 }

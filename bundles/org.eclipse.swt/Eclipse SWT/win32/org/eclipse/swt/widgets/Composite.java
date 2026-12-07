@@ -26,7 +26,7 @@ import org.eclipse.swt.internal.win32.*;
  * of containing other controls.
  * <dl>
  * <dt><b>Styles:</b></dt>
- * <dd>NO_BACKGROUND, NO_FOCUS, NO_MERGE_PAINTS, NO_REDRAW_RESIZE, NO_RADIO_GROUP, EMBEDDED, DOUBLE_BUFFERED; SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN, SHADOW_ETCHED_OUT (native Win32 bezel hints for direct Composite and Canvas)</dd>
+ * <dd>NO_BACKGROUND, NO_FOCUS, NO_MERGE_PAINTS, NO_REDRAW_RESIZE, NO_RADIO_GROUP, EMBEDDED, DOUBLE_BUFFERED</dd>
  * <dt><b>Events:</b></dt>
  * <dd>(none)</dd>
  * </dl>
@@ -41,6 +41,10 @@ import org.eclipse.swt.internal.win32.*;
  * same value as <code>EMBEDDED</code> which is used to embed widgets from other
  * widget toolkits into SWT.  On some operating systems (GTK), this may cause
  * the children of this composite to be obscured.
+ * </p><p>
+ * Note: Constructor style bits never select a native bevel. On Win32 a direct
+ * <code>Composite</code> or <code>Canvas</code> selects its bevel only through
+ * {@link #setBevelBorder(int)} or {@link Control#setBorderRelief(int)}.
  * </p><p>
  * This class may be subclassed by custom control implementors
  * who are building controls that are constructed from aggregates
@@ -58,20 +62,18 @@ public class Composite extends Scrollable {
 	int layoutCount, backgroundMode;
 
 	static final int TOOLTIP_LIMIT = 4096;
-	private static final int BEVEL_MASK = SWT.SHADOW_IN | SWT.SHADOW_OUT
-			| SWT.SHADOW_ETCHED_IN | SWT.SHADOW_ETCHED_OUT;
-
 	/*
-	 * These shadow bits overlap style bits on other widgets. Limit the opt-in
-	 * native bevel to ordinary Composite and Canvas; subclasses preserve their
-	 * existing independent interpretation of the bits.
+	 * One mutable relief value lives in Control. Direct Composite and Canvas
+	 * retain the existing Win32 DrawEdge painter with no second style snapshot.
 	 */
 	@Override
-	int nativeBevelEdge () {
-		if (getClass () != Composite.class && getClass () != Canvas.class) return 0;
-		int shadow = style & BEVEL_MASK;
-		if (Integer.bitCount (shadow) != 1) return 0;
-		return switch (shadow) {
+	boolean usesCompositeBevelPainter () {
+		return getClass () == Composite.class || getClass () == Canvas.class;
+	}
+
+	private int nativeBevelEdge () {
+		if (!usesCompositeBevelPainter ()) return 0;
+		return switch (effectiveBorderReliefForPaint ()) {
 			case SWT.SHADOW_IN -> OS.EDGE_SUNKEN;
 			case SWT.SHADOW_OUT -> OS.EDGE_RAISED;
 			case SWT.SHADOW_ETCHED_IN -> OS.EDGE_ETCHED;
@@ -120,6 +122,36 @@ Composite () {
  */
 public Composite (Composite parent, int style) {
 	super (parent, style);
+}
+
+/**
+ * Returns the explicitly selected native bevel, or {@link SWT#NONE}.
+ * Constructor style bits never select a bevel.
+ *
+ * @return a SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN, SHADOW_ETCHED_OUT or NONE value
+ */
+public int getBevelBorder () {
+	checkWidget ();
+	return compositeBevelState ();
+}
+
+/**
+ * Keeps the original Composite/Canvas API with its accepted semantics.
+ * The bevel is a fallback value stored by Control; a later Control overlay
+ * temporarily overrides it until SWT.DEFAULT. No second HWND state exists.
+ */
+public void setBevelBorder (int border) {
+	checkWidget ();
+	if (border == SWT.SHADOW_NONE) border = SWT.NONE;
+	if (border != SWT.NONE && border != SWT.SHADOW_IN
+			&& border != SWT.SHADOW_OUT && border != SWT.SHADOW_ETCHED_IN
+			&& border != SWT.SHADOW_ETCHED_OUT) {
+		SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	}
+	if (!usesCompositeBevelPainter ()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	if (compositeBevelState () == border && super.getBorderRelief () == SWT.DEFAULT) return;
+	// Control recomputes trim, non-client damage and layout only when needed.
+	setCompositeBevelState(border);
 }
 
 Control [] _getChildren () {
@@ -1889,38 +1921,51 @@ LRESULT paintThroughMaya (long wParam, long lParam) {
 @Override
 LRESULT WM_PRINTCLIENT (long wParam, long lParam) {
 	LRESULT result = super.WM_PRINTCLIENT (wParam, lParam);
-    if (result != null) {
-        return result;
-    }
+	if (result != null) {
+		return result;
+	}
 	if ((state & CANVAS) != 0) {
 		forceResize ();
+		/* Resize may synchronously dispatch SWT events and dispose the Canvas. */
+		if (isDisposed ()) return result;
 		int nSavedDC = OS.SaveDC (wParam);
-		RECT rect = new RECT ();
-		OS.GetClientRect (handle, rect);
-		if ((style & (SWT.NO_BACKGROUND | SWT.TRANSPARENT)) == 0) {
-			drawBackground (wParam, rect);
+		/* The caller owns this DC: do not modify it without a restorable snapshot. */
+		if (nSavedDC == 0) return result;
+		try {
+			RECT rect = new RECT ();
+			OS.GetClientRect (handle, rect);
+			if ((style & (SWT.NO_BACKGROUND | SWT.TRANSPARENT)) == 0) {
+				drawBackground (wParam, rect);
+			}
+			if (hooks (SWT.Paint) || filters (SWT.Paint)) {
+				GCData data = new GCData ();
+				data.device = display;
+				data.foreground = getForegroundPixel ();
+				Control control = findBackgroundControl ();
+				if (control == null) {
+					control = this;
+				}
+				data.background = control.getBackgroundPixel ();
+				data.font = SWTFontProvider.getFont(display, OS.SendMessage (handle, OS.WM_GETFONT, 0, 0), nativeZoom);
+				data.uiState = (int)OS.SendMessage (handle, OS.WM_QUERYUISTATE, 0, 0);
+				GC gc = createNewGC(wParam, data);
+				try {
+					Event event = new Event ();
+					event.gc = gc;
+					try {
+						event.setBounds(Win32DPIUtils.pixelToPoint(new Rectangle(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top), getAutoscalingZoom()));
+						if (plane != null) ViewportPlane.paint (this, event, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+						sendEvent (SWT.Paint, event);
+					} finally {
+						event.gc = null;
+					}
+				} finally {
+					gc.dispose ();
+				}
+			}
+		} finally {
+			OS.RestoreDC (wParam, nSavedDC);
 		}
-		if (hooks (SWT.Paint) || filters (SWT.Paint)) {
-			GCData data = new GCData ();
-			data.device = display;
-			data.foreground = getForegroundPixel ();
-			Control control = findBackgroundControl ();
-            if (control == null) {
-                control = this;
-            }
-			data.background = control.getBackgroundPixel ();
-			data.font = SWTFontProvider.getFont(display, OS.SendMessage (handle, OS.WM_GETFONT, 0, 0), nativeZoom);
-			data.uiState = (int)OS.SendMessage (handle, OS.WM_QUERYUISTATE, 0, 0);
-			GC gc = createNewGC(wParam, data);
-			Event event = new Event ();
-			event.gc = gc;
-			event.setBounds(Win32DPIUtils.pixelToPoint(new Rectangle(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top), getAutoscalingZoom()));
-			if (plane != null) ViewportPlane.paint (this, event, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
-			sendEvent (SWT.Paint, event);
-			event.gc = null;
-			gc.dispose ();
-		}
-		OS.RestoreDC (wParam, nSavedDC);
 	}
 	return result;
 }
@@ -2057,6 +2102,66 @@ LRESULT WM_UPDATEUISTATE (long wParam, long lParam) {
 	return result;
 }
 
+
+/**
+ * Draw only the original Win32 non-client edge ring. The screen path owns
+ * GetWindowDC/ReleaseDC; WM_PRINT owns its supplied HDC and SaveDC lifetime.
+ */
+private void drawNativeBevelRing (long hwnd, long hDC, int edge) {
+	RECT rect = new RECT ();
+	if (!OS.GetWindowRect (hwnd, rect)) return;
+	int width = rect.right - rect.left;
+	int height = rect.bottom - rect.top;
+	if (width <= 0 || height <= 0) return;
+	int insetX = getSystemMetrics (OS.SM_CXEDGE);
+	int insetY = getSystemMetrics (OS.SM_CYEDGE);
+	/* Separate native horizontal/vertical edge metrics; never draw over
+	 * client pixels when the frame or GDI clip is unavailable. */
+	if (!excludeNativeFrameClientArea (hDC, width, height, insetX, insetY)) return;
+	rect.left = rect.top = 0;
+	rect.right = width;
+	rect.bottom = height;
+	OS.DrawEdge (hDC, rect, edge, OS.BF_RECT);
+}
+
+/**
+ * WM_PRINT must use the same relief kernel as WM_NCPAINT. Widget.wmPrint
+ * paints a regular themed edit border; save and restore its native DC changes
+ * before painting only the explicit native non-client bevel.
+ */
+@Override
+LRESULT wmPrint (long hwnd, long wParam, long lParam) {
+	/* An explicit Control.setBorderBevel appearance prints through Control. */
+	if (borderBevel != SWT.DEFAULT) return super.wmPrint (hwnd, wParam, lParam);
+	int edge = nativeBevelEdge ();
+	if (edge == 0 || (lParam & OS.PRF_NONCLIENT) == 0 || hwnd != borderHandle ()
+			|| (OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE) & OS.WS_EX_CLIENTEDGE) == 0) {
+		return super.wmPrint (hwnd, wParam, lParam);
+	}
+	/* Widget.wmPrint draws a themed border even when DefWindowProc skips a
+	 * hidden HWND. Consume WM_PRINT before that inherited paint as well. */
+	if ((lParam & OS.PRF_CHECKVISIBLE) != 0 && !OS.IsWindowVisible (hwnd)) {
+		return LRESULT.ZERO;
+	}
+	int originalDC = OS.SaveDC (wParam);
+	if (originalDC == 0) return super.wmPrint (hwnd, wParam, lParam);
+	LRESULT result;
+	try {
+		result = super.wmPrint (hwnd, wParam, lParam);
+	} finally {
+		OS.RestoreDC (wParam, originalDC);
+	}
+	if (isDisposed ()) return result;
+	int printDC = OS.SaveDC (wParam);
+	if (printDC == 0) return result;
+	try {
+		drawNativeBevelRing (hwnd, wParam, edge);
+	} finally {
+		OS.RestoreDC (wParam, printDC);
+	}
+	return result;
+}
+
 @Override
 LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 	LRESULT result = super.wmNCPaint (hwnd, wParam, lParam);
@@ -2064,6 +2169,27 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
         return result;
     }
 	long borderHandle = borderHandle ();
+	int edge = nativeBevelEdge ();
+	if (edge != 0 && hwnd == borderHandle) {
+		int extStyle = OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE);
+		if ((extStyle & OS.WS_EX_CLIENTEDGE) != 0) {
+			int bits = OS.GetWindowLong (hwnd, OS.GWL_STYLE);
+			long code = (bits & (OS.WS_HSCROLL | OS.WS_VSCROLL)) != 0
+					? callWindowProc (hwnd, OS.WM_NCPAINT, wParam, lParam) : 0;
+			if (isDisposed ()) return new LRESULT (code);
+			long hDC = OS.GetWindowDC (hwnd);
+			if (hDC != 0) {
+				try {
+					drawNativeBevelRing (hwnd, hDC, edge);
+				} finally {
+					OS.ReleaseDC (hwnd, hDC);
+				}
+			}
+			/* An explicitly selected bevel owns the frame even when the
+			 * window DC was unavailable; do not fall through to the theme. */
+			return new LRESULT (code);
+		}
+	}
 	if ((state & CANVAS) != 0 || (hwnd == borderHandle && handle != borderHandle)) {
 		int bits1 = OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE);
 		if ((bits1 & OS.WS_EX_CLIENTEDGE) != 0) {
@@ -2072,16 +2198,28 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 			if ((bits2 & (OS.WS_HSCROLL | OS.WS_VSCROLL)) != 0) {
 				code = callWindowProc (hwnd, OS.WM_NCPAINT, wParam, lParam);
 			}
+			if (isDisposed ()) return new LRESULT (code);
 			long hDC = OS.GetWindowDC (hwnd);
-			RECT rect = new RECT ();
-			OS.GetWindowRect (hwnd, rect);
-			rect.right -= rect.left;
-			rect.bottom -= rect.top;
-			rect.left = rect.top = 0;
-			int border = getSystemMetrics (OS.SM_CXEDGE);
-			OS.ExcludeClipRect (hDC, border, border, rect.right - border, rect.bottom - border);
-			OS.DrawThemeBackground(display.hEditTheme(nativeZoom), hDC, OS.EP_EDITTEXT, OS.ETS_NORMAL, rect, null);
-			OS.ReleaseDC (hwnd, hDC);
+			if (hDC != 0) {
+				try {
+					RECT rect = new RECT ();
+					if (OS.GetWindowRect (hwnd, rect)) {
+						int width = rect.right - rect.left;
+						int height = rect.bottom - rect.top;
+						int insetX = getSystemMetrics (OS.SM_CXEDGE);
+						int insetY = getSystemMetrics (OS.SM_CYEDGE);
+						if (excludeNativeFrameClientArea (hDC, width, height, insetX, insetY)) {
+							rect.left = rect.top = 0;
+							rect.right = width;
+							rect.bottom = height;
+							OS.DrawThemeBackground(display.hEditTheme(nativeZoom), hDC,
+									OS.EP_EDITTEXT, OS.ETS_NORMAL, rect, null);
+						}
+					}
+				} finally {
+					OS.ReleaseDC (hwnd, hDC);
+				}
+			}
 			return new LRESULT (code);
 		}
 	}

@@ -62,7 +62,7 @@ public abstract class Control extends Widget implements Drawable {
 	 */
 	public NSView view;
 	Composite parent;
-	/* part visibility (PartVisibility, docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md): watched controls of the subtree, registry slot, last state told, container mark */
+	/* part visibility (PartVisibility): watched controls of the subtree, registry slot, last state told, container mark */
 	int partCount, partIndex = -1;
 	byte partState;
 	boolean partHidden;
@@ -80,8 +80,12 @@ public abstract class Control extends Widget implements Drawable {
 	Accessible accessible;
 	boolean inCacheDisplayInRect;
 	boolean touchEnabled;
-	private int borderStyle = SWT.DEFAULT;
-	private double borderInsetX, borderInsetY;
+	private int nativeBorderRelief = SWT.DEFAULT;
+	/* Native NSScrollView bezel trim, in Cocoa points. */
+	private double nativeBorderInsetX, nativeBorderInsetY;
+	/* Control.setBorderBevel: appearance over the same bezel, with its own state. */
+	private int borderBevel = SWT.DEFAULT;
+	private double borderBevelInsetX, borderBevelInsetY;
 
 	final static int CLIPPING = 1 << 10;
 	final static int VISIBLE_REGION = 1 << 12;
@@ -1307,7 +1311,7 @@ boolean drawsBackground() {
 @Override
 void drawRect (long id, long sel, NSRect rect) {
 	super.drawRect(id, sel, rect);
-	if (isDisposed() || borderStyle == SWT.DEFAULT || !isDrawing()) return;
+	if (isDisposed() || nativeBorderRelief == SWT.DEFAULT || !isDrawing()) return;
 	if (!(this instanceof Scrollable scrollable) || scrollable.scrollView == null
 			|| id != scrollable.scrollView.id) return;
 	NSGraphicsContext context = NSGraphicsContext.currentContext();
@@ -1321,10 +1325,10 @@ void drawRect (long id, long sel, NSRect rect) {
 	try {
 		setClipRegion(frame);
 		context.setShouldAntialias(false);
-		boolean inset = borderStyle == SWT.SHADOW_IN || borderStyle == SWT.SHADOW_ETCHED_IN;
-		int rings = borderStyle == SWT.SHADOW_ETCHED_IN || borderStyle == SWT.SHADOW_ETCHED_OUT ? 2 : 1;
-		double insetX = Math.min(borderInsetX, bounds.width / 2);
-		double insetY = Math.min(borderInsetY, bounds.height / 2);
+		boolean inset = nativeBorderRelief == SWT.SHADOW_IN || nativeBorderRelief == SWT.SHADOW_ETCHED_IN;
+		int rings = nativeBorderRelief == SWT.SHADOW_ETCHED_IN || nativeBorderRelief == SWT.SHADOW_ETCHED_OUT ? 2 : 1;
+		double insetX = Math.min(nativeBorderInsetX, bounds.width / 2);
+		double insetY = Math.min(nativeBorderInsetY, bounds.height / 2);
 		boolean flipped = frame.isFlipped();
 		NSColor highlight = NSColor.controlHighlightColor(), shadow = NSColor.controlShadowColor();
 		for (int ring = 0; ring < rings; ring++) {
@@ -1334,11 +1338,11 @@ void drawRect (long id, long sel, NSRect rect) {
 			double horizontal = insetX / rings, vertical = insetY / rings;
 			NSRect edge = new NSRect();
 			(inset ? shadow : highlight).setFill();
-			fillBorderBand(edge, x, flipped ? y : y + height - vertical, width, vertical);
-			fillBorderBand(edge, x, y + vertical, horizontal, height - 2 * vertical);
+			fillNativeReliefBand(edge, x, flipped ? y : y + height - vertical, width, vertical);
+			fillNativeReliefBand(edge, x, y + vertical, horizontal, height - 2 * vertical);
 			(inset ? highlight : shadow).setFill();
-			fillBorderBand(edge, x, flipped ? y + height - vertical : y, width, vertical);
-			fillBorderBand(edge, x + width - horizontal, y + vertical, horizontal, height - 2 * vertical);
+			fillNativeReliefBand(edge, x, flipped ? y + height - vertical : y, width, vertical);
+			fillNativeReliefBand(edge, x + width - horizontal, y + vertical, horizontal, height - 2 * vertical);
 			inset = !inset;
 		}
 	} finally {
@@ -1346,11 +1350,54 @@ void drawRect (long id, long sel, NSRect rect) {
 	}
 }
 
-private static void fillBorderBand(NSRect edge, double x, double y, double width, double height) {
+private static void fillNativeReliefBand(NSRect edge, double x, double y, double width, double height) {
 	if (width <= 0 || height <= 0) return;
 	edge.x = x; edge.y = y; edge.width = width; edge.height = height;
 	NSBezierPath.fillRect(edge);
 }
+
+/* Control.setBorderBevel painter. Scrollable.drawRect calls it after AppKit
+ * and the relief painter above, so an explicit appearance is drawn last. */
+void drawBorderBevel (long id) {
+	if (isDisposed() || borderBevel == SWT.DEFAULT || !isDrawing()) return;
+	if (!(this instanceof Scrollable scrollable) || scrollable.scrollView == null
+			|| id != scrollable.scrollView.id) return;
+	NSGraphicsContext context = NSGraphicsContext.currentContext();
+	if (context == null) return;
+	NSScrollView frame = scrollable.scrollView;
+	NSRect bounds = frame.bounds();
+	if (bounds.width <= 0 || bounds.height <= 0) return;
+	/* The existing native bezel keeps ownership of layout and input. Replace
+	 * only its painted bands after AppKit has painted the same native peer. */
+	context.saveGraphicsState();
+	try {
+		setClipRegion(frame);
+		context.setShouldAntialias(false);
+		boolean inset = borderBevel == SWT.SHADOW_IN || borderBevel == SWT.SHADOW_ETCHED_IN;
+		int rings = borderBevel == SWT.SHADOW_ETCHED_IN || borderBevel == SWT.SHADOW_ETCHED_OUT ? 2 : 1;
+		double insetX = Math.min(borderBevelInsetX, bounds.width / 2);
+		double insetY = Math.min(borderBevelInsetY, bounds.height / 2);
+		boolean flipped = frame.isFlipped();
+		NSColor highlight = NSColor.controlHighlightColor(), shadow = NSColor.controlShadowColor();
+		for (int ring = 0; ring < rings; ring++) {
+			double x = bounds.x + ring * insetX / rings, y = bounds.y + ring * insetY / rings;
+			double width = bounds.width - 2 * ring * insetX / rings;
+			double height = bounds.height - 2 * ring * insetY / rings;
+			double horizontal = insetX / rings, vertical = insetY / rings;
+			NSRect edge = new NSRect();
+			(inset ? shadow : highlight).setFill();
+			fillNativeReliefBand(edge, x, flipped ? y : y + height - vertical, width, vertical);
+			fillNativeReliefBand(edge, x, y + vertical, horizontal, height - 2 * vertical);
+			(inset ? highlight : shadow).setFill();
+			fillNativeReliefBand(edge, x, flipped ? y + height - vertical : y, width, vertical);
+			fillNativeReliefBand(edge, x + width - horizontal, y + vertical, horizontal, height - 2 * vertical);
+			inset = !inset;
+		}
+	} finally {
+		context.restoreGraphicsState();
+	}
+}
+
 
 @Override
 void drawWidget (long id, NSGraphicsContext context, NSRect rect) {
@@ -1770,6 +1817,151 @@ public Image getBackgroundImage () {
 }
 
 /**
+ * Returns the requested native border relief; SWT.DEFAULT indicates that the
+ * original platform decoration has not been overridden.
+ */
+public int getBorderRelief () {
+    checkWidget();
+    return nativeBorderRelief;
+}
+
+/**
+ * Draws two-tone native AppKit relief only over an existing NSScrollView bezel.
+ * Border width, client area, events, input and accessibility remain native.
+ * All unsupported Cocoa controls fail closed before changing their state.
+ */
+public void setBorderRelief (int relief) {
+    checkWidget();
+    if (!NativeBorderRelief.isValid(relief)) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+    if (relief == nativeBorderRelief) return;
+    if (relief == SWT.SHADOW_NONE) SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+    if (relief == SWT.DEFAULT) {
+        nativeBorderRelief = SWT.DEFAULT;
+        if (this instanceof Scrollable scrollable && scrollable.scrollView != null) {
+            scrollable.scrollView.setNeedsDisplay(true);
+        }
+        return;
+    }
+    if (!hasBorder() || !(this instanceof Scrollable scrollable)) {
+        SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+        return; // Make the failed pattern match terminal to Java flow analysis.
+    }
+    NSScrollView frame = scrollable.scrollView;
+    if (frame == null || frame.borderType() != OS.NSBezelBorder) {
+        SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+    }
+    NSSize content = new NSSize();
+    content.width = content.height = 100;
+    NSSize outer = NSScrollView.frameSizeForContentSize(content, false, false, OS.NSBezelBorder);
+    double insetX = (outer.width - content.width) / 2;
+    double insetY = (outer.height - content.height) / 2;
+    if (insetX <= 0 || insetY <= 0 || (NativeBorderRelief.isEtched(relief)
+            && (insetX < 2 || insetY < 2))) SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+    nativeBorderInsetX = insetX;
+    nativeBorderInsetY = insetY;
+    nativeBorderRelief = relief;
+    frame.setNeedsDisplay(true);
+}
+
+/**
+ * Returns the same native border appearance as {@link #getBorderRelief()}.
+ * This is an API alias, not a separate border state or renderer.
+ *
+ * @return the existing native relief, or SWT.DEFAULT when unmodified
+ */
+public int getBorderStyle () {
+	return getBorderRelief ();
+}
+
+/**
+ * Selects the native border appearance through {@link #setBorderRelief(int)}.
+ * It preserves the receiver's original widget handle and native ownership,
+ * including platform-specific failure behavior and constructor style bits.
+ *
+ * @param style a relief value supported by setBorderRelief
+ */
+public void setBorderStyle (int style) {
+	setBorderRelief (style);
+}
+
+/**
+ * Returns the independently selected appearance of the receiver's existing
+ * native border, or {@link SWT#DEFAULT} when the original appearance and any
+ * relief selected with {@link #setBorderRelief(int)} are shown.
+ *
+ * @return the border appearance
+ * @exception SWTException <ul>
+ * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
+ * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
+ * </ul>
+ * @see #setBorderBevel(int)
+ * @since 3.138
+ */
+public int getBorderBevel() {
+	checkWidget();
+	return borderBevel;
+}
+
+/**
+ * Changes the appearance of the receiver's existing {@link SWT#BORDER}.
+ * The native control, border width, client area and input coordinates are
+ * preserved. The argument is independent of the constructor's style bits.
+ * {@link SWT#DEFAULT} restores the original appearance, including any relief
+ * selected with {@link #setBorderRelief(int)}; an explicit appearance is drawn
+ * over that relief. This property never removes a border, so
+ * {@link SWT#SHADOW_NONE} is not a permitted value.
+ * <p>
+ * On Cocoa, this operation requires an existing native scroll-view bezel.
+ * Etched appearances require at least two points of existing border on each
+ * side. Every <code>Shell</code> and every other native frame type, including
+ * single-line text field frames, is not supported by this operation.
+ * </p><p>
+ * For the native relief itself, see {@link #setBorderStyle(int)} and
+ * {@link #setBorderRelief(int)}.
+ * </p>
+ *
+ * @param bevel DEFAULT, SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN or SHADOW_ETCHED_OUT
+ * @exception IllegalArgumentException <ul>
+ * <li>ERROR_INVALID_ARGUMENT - if the value is not a permitted appearance</li>
+ * </ul>
+ * @exception SWTException <ul>
+ * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
+ * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
+ * </ul>
+ * @exception SWTError <ul>
+ * <li>ERROR_NOT_IMPLEMENTED - if this control has no supported native border</li>
+ * </ul>
+ * @see #getBorderBevel()
+ * @see #setBorderStyle(int)
+ * @see #setBorderRelief(int)
+ * @since 3.138
+ */
+public void setBorderBevel(int bevel) {
+	checkWidget();
+	switch (bevel) {
+		case SWT.DEFAULT, SWT.SHADOW_IN, SWT.SHADOW_OUT,
+				SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT -> { }
+		default -> error(SWT.ERROR_INVALID_ARGUMENT);
+	}
+	if (bevel == borderBevel) return;
+	if (!hasBorder() || !(this instanceof Scrollable) || this instanceof Shell) error(SWT.ERROR_NOT_IMPLEMENTED);
+	NSScrollView frame = ((Scrollable)this).scrollView;
+	if (frame == null || frame.borderType() != OS.NSBezelBorder) error(SWT.ERROR_NOT_IMPLEMENTED);
+	NSSize client = new NSSize();
+	client.width = client.height = 100;
+	NSSize outer = NSScrollView.frameSizeForContentSize(client, false, false, OS.NSBezelBorder);
+	double insetX = (outer.width - client.width) / 2, insetY = (outer.height - client.height) / 2;
+	if (bevel != SWT.DEFAULT && (insetX <= 0 || insetY <= 0
+			|| (bevel == SWT.SHADOW_ETCHED_IN || bevel == SWT.SHADOW_ETCHED_OUT)
+					&& (insetX < 2 || insetY < 2))) error(SWT.ERROR_NOT_IMPLEMENTED);
+	frame.setNeedsDisplay(true);
+	borderBevelInsetX = insetX;
+	borderBevelInsetY = insetY;
+	borderBevel = bevel;
+}
+
+
+/**
  * Returns the receiver's border width in points.
  *
  * @return the border width
@@ -1782,73 +1974,6 @@ public Image getBackgroundImage () {
 public int getBorderWidth () {
 	checkWidget();
 	return 0;
-}
-
-/**
- * Returns the independently selected native border appearance, or
- * {@link SWT#DEFAULT} when the original appearance is selected.
- *
- * @return the border appearance
- * @exception SWTException <ul>
- * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
- * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
- * </ul>
- * @see #setBorderStyle(int)
- * @since 3.138
- */
-public int getBorderStyle() {
-	checkWidget();
-	return borderStyle;
-}
-
-/**
- * Changes the appearance of the receiver's existing {@link SWT#BORDER}.
- * The native control, border width, client area and input coordinates are
- * preserved. The argument is independent of the constructor's style bits.
- * {@link SWT#DEFAULT} restores the original appearance.
- * <p>
- * On Cocoa, this operation requires an existing native scroll-view bezel.
- * Etched appearances require at least two points of existing border on each
- * side. Other native frame types, including single-line text field frames,
- * are not supported by this operation.
- * </p>
- *
- * @param value DEFAULT, SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN or SHADOW_ETCHED_OUT
- * @exception IllegalArgumentException <ul>
- * <li>ERROR_INVALID_ARGUMENT - if the value is not a permitted appearance</li>
- * </ul>
- * @exception SWTException <ul>
- * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
- * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
- * </ul>
- * @exception SWTError <ul>
- * <li>ERROR_NOT_IMPLEMENTED - if this control has no supported native border</li>
- * </ul>
- * @since 3.138
- */
-public void setBorderStyle(int value) {
-	checkWidget();
-	switch (value) {
-		case SWT.DEFAULT, SWT.SHADOW_IN, SWT.SHADOW_OUT,
-				SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT -> { }
-		default -> error(SWT.ERROR_INVALID_ARGUMENT);
-	}
-	if (value == borderStyle) return;
-	if (!hasBorder() || !(this instanceof Scrollable)) error(SWT.ERROR_NOT_IMPLEMENTED);
-	NSScrollView frame = ((Scrollable)this).scrollView;
-	if (frame == null || OS.objc_msgSend(frame.id, OS.sel_registerName("borderType")) != OS.NSBezelBorder)
-		error(SWT.ERROR_NOT_IMPLEMENTED);
-	NSSize client = new NSSize();
-	client.width = client.height = 100;
-	NSSize outer = NSScrollView.frameSizeForContentSize(client, false, false, OS.NSBezelBorder);
-	double insetX = (outer.width - client.width) / 2, insetY = (outer.height - client.height) / 2;
-	if (value != SWT.DEFAULT && (insetX <= 0 || insetY <= 0
-			|| (value == SWT.SHADOW_ETCHED_IN || value == SWT.SHADOW_ETCHED_OUT)
-					&& (insetX < 2 || insetY < 2))) error(SWT.ERROR_NOT_IMPLEMENTED);
-	frame.setNeedsDisplay(true);
-	borderInsetX = insetX;
-	borderInsetY = insetY;
-	borderStyle = value;
 }
 
 /**
@@ -3337,8 +3462,7 @@ void releaseHandle () {
 /**
  * Adds the listener to the collection of listeners who will be notified when the receiver becomes part-visible or
  * part-hidden (see {@link #isPartVisible()}), by sending it one of the messages defined in the
- * <code>PartVisibilityListener</code> interface. SWT sends them itself, once per transition
- * (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * <code>PartVisibilityListener</code> interface. SWT sends them itself, once per transition.
  *
  * @param listener the listener which should be notified
  *
@@ -3387,7 +3511,7 @@ public void removePartVisibilityListener (PartVisibilityListener listener) {
  * Returns <code>true</code> if the receiver is part-visible: the receiver and all its ancestors up to its shell are
  * visible, have a width and height above zero and are not marked with {@link #setPartHidden(boolean)}, and the shell
  * is not minimized. Non-selected tab pages, non-top stack pages and the controls of collapsed expand items are hidden
- * by their containers, so they are not part-visible (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * by their containers, so they are not part-visible.
  *
  * @return the receiver's part visibility state
  *

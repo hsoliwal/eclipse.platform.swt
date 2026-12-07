@@ -1393,9 +1393,13 @@ public void removeAll () {
 		parent.finishVirtualNativeMutation (state);
 		return;
 	}
+	/* The native rows of a VIRTUAL parent are only the resident prefix of its logical children. */
+	Tree owner = parent;
+	int topologyParentId = owner.virtualTopology != null ? owner.virtualItemId (this) : -1;
 	long modelHandle = parent.modelHandle;
 	int length = GTK.gtk_tree_model_iter_n_children (modelHandle, handle);
     if (length == 0) {
+        owner.virtualChildrenRemoved (this, topologyParentId);
         return;
     }
 	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
@@ -1404,18 +1408,28 @@ public void removeAll () {
     }
 	long selection = GTK.gtk_tree_view_get_selection (parent.handle);
 	int [] value = new int [1];
-	while (GTK.gtk_tree_model_iter_children (modelHandle, iter, handle)) {
-		GTK.gtk_tree_model_get (modelHandle, iter, Tree.ID_COLUMN, value, -1);
-		TreeItem item = value [0] != -1 ? parent.items [value [0]] : null;
-		if (item != null && !item.isDisposed ()) {
-			item.dispose ();
-		} else {
-			OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-			GTK.gtk_tree_store_remove (modelHandle, iter);
-			OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+	int placeholders = 0;
+	try {
+		while (GTK.gtk_tree_model_iter_children (modelHandle, iter, handle)) {
+			GTK.gtk_tree_model_get (modelHandle, iter, Tree.ID_COLUMN, value, -1);
+			TreeItem item = value [0] != -1 ? parent.items [value [0]] : null;
+			if (item != null && !item.isDisposed ()) {
+				owner.virtualResidentRowsRemoved (this, topologyParentId, 0, placeholders);
+				placeholders = 0;
+				item.dispose ();
+			} else {
+				OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+				parent.structureChanged ();
+				GTK.gtk_tree_store_remove (modelHandle, iter);
+				OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+				placeholders++;
+			}
 		}
+	} finally {
+		owner.virtualResidentRowsRemoved (this, topologyParentId, 0, placeholders);
+		OS.g_free (iter);
 	}
-	OS.g_free (iter);
+	owner.virtualChildrenRemoved (this, topologyParentId);
 }
 
 /**

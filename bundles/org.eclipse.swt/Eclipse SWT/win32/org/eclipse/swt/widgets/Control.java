@@ -70,7 +70,7 @@ public abstract class Control extends Widget implements Drawable {
 	 */
 	public long handle;
 	Composite parent;
-	/* part visibility (PartVisibility, docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md): watched controls of the subtree, registry slot, last state told, container mark */
+	/* part visibility (PartVisibility): watched controls of the subtree, registry slot, last state told, container mark */
 	int partCount, partIndex = -1;
 	byte partState;
 	boolean partHidden;
@@ -83,11 +83,19 @@ public abstract class Control extends Widget implements Drawable {
 	Region region;
 	Font font;
 	int drawCount, foreground, background, backgroundAlpha = 255;
-	int borderStyle = SWT.DEFAULT;
 	AutoscalingMode autoscalingMode = AutoscalingMode.ENABLED;
 	/* Retained planes: GPU_RETAINED in retainedBits (a mask bit set at creation) and the frame driver */
 	int retainedBits;
 	RetainedFrame retainedFrame;
+	/* Optional native edge, owned by the existing HWND (not a child Canvas). */
+	private int nativeBorderRelief = SWT.DEFAULT;
+	private int savedCompositeBevel = SWT.NONE;
+	private int originalNativeBorderEdges;
+	private int originalNativeBorderStyle;
+	private boolean nativeBorderReliefSaved;
+	/* Control.setBorderBevel: appearance of the existing native ring only. It is
+	 * independent of the relief state above and never changes a window style. */
+	int borderBevel = SWT.DEFAULT;
 
 	/**
 	 * @deprecated use {@link Shell#getZoom(AutoscalingMode)} instead to obtain the zoom of the shell.
@@ -1274,12 +1282,168 @@ int getBackgroundPixel () {
 }
 
 /**
- * Returns the appearance selected for the receiver's existing border.
+ * Returns the opt-in native relief for this control, or SWT.DEFAULT when no
+ * explicit relief has been requested. Does not modify SWT.BORDER.
+ */
+public int getBorderRelief () {
+	checkWidget ();
+	return nativeBorderRelief;
+}
+
+/* Package-owned state for native painting. The public getter checks SWT's
+ * widget/thread contract; the painter can be invoked during construction. */
+int effectiveBorderReliefForPaint () {
+	return nativeBorderRelief == SWT.DEFAULT ? savedCompositeBevel : nativeBorderRelief;
+}
+
+/* A prior explicitly chosen Composite bezel must survive SWT.DEFAULT on the
+ * Control property. The two logical choices share this one Control owner. */
+/**
+ * Preserve the pre-existing package-private access used by merged Win32
+ * consumers to inspect the explicit Control overlay during native callbacks.
+ * The effective border may instead be the saved Composite bevel.
+ */
+int nativeBorderReliefForPaint () {
+	return nativeBorderRelief;
+}
+
+int compositeBevelState () {
+	return savedCompositeBevel;
+}
+
+boolean usesCompositeBevelPainter () {
+	return false;
+}
+
+/**
+ * Sets the explicit Control overlay without discarding the previous bevel.
+ * A Shell or Decorations created with SWT.TITLE, and any other window that
+ * currently has a native caption, refuses every relief except SWT.DEFAULT
+ * with ERROR_NOT_IMPLEMENTED before any native change: its frame is the
+ * window caption, and clearing WS_BORDER would remove the title bar. The
+ * SWT.TITLE refusal also holds while Shell.setFullScreen(true) has removed
+ * the caption, because leaving full screen restores it. A captionless Shell
+ * or Decorations accepts every relief.
+ */
+public void setBorderRelief (int relief) {
+	checkWidget ();
+	if (!NativeBorderRelief.isValid(relief)) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	if (relief != SWT.DEFAULT && (hasTitleStyle() || hasNativeCaption())) {
+		SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+	}
+	setNativeBorderSelection(relief, savedCompositeBevel);
+}
+
+/* The SWT.TITLE style bit survives Shell.setFullScreen, which removes and
+ * later restores WS_CAPTION at runtime; the native style alone would accept
+ * a relief while the caption is temporarily gone. */
+private boolean hasTitleStyle () {
+	return this instanceof Decorations && (style & SWT.TITLE) != 0;
+}
+
+/* WS_CAPTION is WS_BORDER | WS_DLGFRAME. A window shows a title bar only when
+ * both bits are set, and the relief selection would clear WS_BORDER. This
+ * covers a caption that does not come from SWT.TITLE. */
+private boolean hasNativeCaption () {
+	return (OS.GetWindowLong(borderHandle(), OS.GWL_STYLE) & OS.WS_CAPTION) == OS.WS_CAPTION;
+}
+
+/**
+ * Returns the current Control relief override. On direct Composite/Canvas the
+ * stored Composite bevel may remain underneath a SWT.DEFAULT relief.
+ * No second border state or native painter is created by this API.
+ */
+public int getBorderStyle () {
+	return getBorderRelief ();
+}
+
+/**
+ * Selects an explicit Control relief override through the incumbent native
+ * owner. SWT.DEFAULT removes the overlay and reveals a saved Composite bevel;
+ * SWT.SHADOW_NONE explicitly suppresses it. Constructor bits are unchanged.
+ */
+public void setBorderStyle (int style) {
+	setBorderRelief (style);
+}
+
+/** Native owner transition for Composite.setBevelBorder: the latest Composite
+ * request resets the transient Control override but retains its bevel choice. */
+void setCompositeBevelState (int bevel) {
+	checkWidget ();
+	if (bevel != SWT.NONE && (bevel == SWT.SHADOW_NONE
+			|| !NativeBorderRelief.isValid(bevel) || bevel == SWT.DEFAULT)) {
+		SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	}
+	setNativeBorderSelection(SWT.DEFAULT, bevel);
+}
+
+private void setNativeBorderSelection (int relief, int bevel) {
+	if (nativeBorderRelief == relief && savedCompositeBevel == bevel) return;
+	int effective = relief == SWT.DEFAULT ? bevel : relief;
+	long hwnd = borderHandle ();
+	// The Control edge kernel paints only the receiver's own HWND frame.
+	if (drawsControlEdge(effective)
+			&& hwnd != handle && !usesCompositeBevelPainter()) {
+		SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+	}
+	int mask = OS.WS_EX_CLIENTEDGE | OS.WS_EX_WINDOWEDGE | OS.WS_EX_STATICEDGE;
+	int nativeEx = OS.GetWindowLong(hwnd, OS.GWL_EXSTYLE);
+	int nativeStyle = OS.GetWindowLong(hwnd, OS.GWL_STYLE);
+	int previousBorderWidth = getBorderWidthInPixels();
+	if (!nativeBorderReliefSaved) {
+		originalNativeBorderEdges = nativeEx & mask;
+		originalNativeBorderStyle = nativeStyle & OS.WS_BORDER;
+		nativeBorderReliefSaved = true;
+	}
+	boolean original = effective == SWT.NONE || effective == SWT.DEFAULT;
+	/* Windows recomputes WS_EX_WINDOWEDGE on every SetWindowLong and clears it
+	 * on a child HWND without a dialog or sizing frame, so it cannot carry
+	 * raised relief. SHADOW_OUT reserves the CLIENTEDGE ring instead; the
+	 * Composite bevel painter or the Control edge kernel repaints it raised. */
+	int selected = switch (effective) {
+		case SWT.SHADOW_IN, SWT.SHADOW_OUT, SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT -> OS.WS_EX_CLIENTEDGE;
+		case SWT.SHADOW_NONE -> 0;
+		default -> originalNativeBorderEdges;
+	};
+	int newEx = (nativeEx & ~mask) | selected;
+	int newStyle = (nativeStyle & ~OS.WS_BORDER)
+			| (original ? originalNativeBorderStyle : 0);
+	/* Never clear WS_BORDER while WS_DLGFRAME is set: together they are
+	 * WS_CAPTION, and a caption can return after the snapshot was taken, for
+	 * example when Shell.setFullScreen(false) restores it. Clearing WS_BORDER
+	 * then would remove the title bar. OS has no WS_DLGFRAME constant. */
+	int dialogFrame = OS.WS_CAPTION & ~OS.WS_BORDER;
+	if ((nativeStyle & dialogFrame) != 0) newStyle |= nativeStyle & OS.WS_BORDER;
+	/* WM_NCPAINT may be entered synchronously by SetWindowPos; install the
+	 * effective state before the native style change. */
+	nativeBorderRelief = relief;
+	savedCompositeBevel = bevel;
+	if (newEx != nativeEx) OS.SetWindowLong(hwnd, OS.GWL_EXSTYLE, newEx);
+	if (newStyle != nativeStyle) OS.SetWindowLong(hwnd, OS.GWL_STYLE, newStyle);
+	if (newEx != nativeEx || newStyle != nativeStyle) {
+		OS.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+				OS.SWP_NOMOVE | OS.SWP_NOSIZE | OS.SWP_NOZORDER
+						| OS.SWP_NOACTIVATE | OS.SWP_FRAMECHANGED);
+	}
+	if (!isDisposed()) {
+		// An etched-in -> etched-out transition keeps the same native EXSTYLE.
+		// InvalidateRect only requests client pixels; request the native frame.
+		OS.RedrawWindow(hwnd, null, 0, OS.RDW_INVALIDATE | OS.RDW_FRAME);
+		if (!isDisposed() && previousBorderWidth != getBorderWidthInPixels()) {
+			requestLayout();
+		}
+	}
+}
+
+/**
+ * Returns the appearance selected for the receiver's existing native border
+ * by {@link #setBorderBevel(int)}.
  * <p>
- * The default value is <code>SWT.DEFAULT</code>, which uses the original
- * platform appearance, including a supported constructor-selected bevel.
- * An explicitly selected border appearance does not
- * change the receiver's style bits, border width or client area.
+ * The default value is <code>SWT.DEFAULT</code>, which keeps the appearance
+ * chosen by the platform, by {@link #setBorderRelief(int)} and, on a direct
+ * <code>Composite</code> or <code>Canvas</code>, by
+ * {@link Composite#setBevelBorder(int)}. The bevel never changes the
+ * receiver's style bits, border width or client area.
  * </p>
  *
  * @return <code>SWT.DEFAULT</code>, <code>SWT.SHADOW_IN</code>,
@@ -1291,34 +1455,43 @@ int getBackgroundPixel () {
  *    <li>ERROR_THREAD_INVALID_ACCESS - if not called from the thread that created the receiver</li>
  * </ul>
  *
- * @see #setBorderStyle(int)
+ * @see #setBorderBevel(int)
  * @since 3.138
  */
-public int getBorderStyle () {
+public int getBorderBevel () {
 	checkWidget ();
-	return borderStyle;
+	return borderBevel;
 }
 
 /**
- * Sets the appearance of the receiver's existing border.
+ * Sets the appearance of the receiver's existing native border without
+ * changing its geometry.
  * <p>
  * The appearance is one of <code>SWT.DEFAULT</code>, <code>SWT.SHADOW_IN</code>,
  * <code>SWT.SHADOW_OUT</code>, <code>SWT.SHADOW_ETCHED_IN</code> or
- * <code>SWT.SHADOW_ETCHED_OUT</code>. <code>SWT.DEFAULT</code> restores the
- * original platform appearance, including a supported constructor-selected
- * bevel. The shadow constants are values for this method; existing constructor
- * style interpretations remain unchanged.
+ * <code>SWT.SHADOW_ETCHED_OUT</code>. These are method arguments, not
+ * constructor style bits. <code>SWT.DEFAULT</code> restores the appearance
+ * that the platform, {@link #setBorderRelief(int)} and
+ * {@link Composite#setBevelBorder(int)} select. This property never removes a
+ * border, so <code>SWT.SHADOW_NONE</code> is not a permitted value.
  * </p><p>
- * An explicit appearance requires an existing native border created with
- * <code>SWT.BORDER</code> or one of the documented native bevel constructor
- * hints on a direct <code>Composite</code> or <code>Canvas</code>. The border
- * width, client area, scroll bars and child
- * coordinates remain unchanged. Thin borders may not have room for both
- * lines of an etched appearance. Unsupported controls reject the request
- * without changing the previously selected appearance.
+ * An explicit appearance requires an existing native border: one created with
+ * <code>SWT.BORDER</code>, or a bevel selected with
+ * {@link Composite#setBevelBorder(int)} on a direct <code>Composite</code> or
+ * <code>Canvas</code>. Every <code>Shell</code> refuses an explicit appearance.
+ * The receiver's style bits, window styles, border width, client area,
+ * <code>computeTrim</code>, scroll bars and child coordinates never change.
+ * On Win32 the edge is drawn with the native <code>DrawEdge</code> inside the
+ * existing ring, on screen and when printed; a one-pixel ring may not have
+ * room for both lines of an etched edge. A refused request leaves the
+ * previously selected appearance unchanged.
+ * </p><p>
+ * For the native relief itself, which may add or remove the edge and change
+ * the border width, see {@link #setBorderStyle(int)} and
+ * {@link #setBorderRelief(int)}.
  * </p>
  *
- * @param borderStyle the border appearance
+ * @param bevel the border appearance
  *
  * @exception IllegalArgumentException <ul>
  *    <li>ERROR_INVALID_ARGUMENT - if the appearance is not one of the permitted values</li>
@@ -1328,15 +1501,17 @@ public int getBorderStyle () {
  *    <li>ERROR_THREAD_INVALID_ACCESS - if not called from the thread that created the receiver</li>
  * </ul>
  * @exception SWTError <ul>
- *    <li>ERROR_NOT_IMPLEMENTED - if the receiver does not have a supported native border</li>
+ *    <li>ERROR_NOT_IMPLEMENTED - if the receiver is a <code>Shell</code> or does not have a supported native border</li>
  * </ul>
  *
- * @see #getBorderStyle()
+ * @see #getBorderBevel()
+ * @see #setBorderStyle(int)
+ * @see #setBorderRelief(int)
  * @since 3.138
  */
-public void setBorderStyle (int borderStyle) {
+public void setBorderBevel (int bevel) {
 	checkWidget ();
-	switch (borderStyle) {
+	switch (bevel) {
 		case SWT.DEFAULT:
 		case SWT.SHADOW_IN:
 		case SWT.SHADOW_OUT:
@@ -1347,37 +1522,30 @@ public void setBorderStyle (int borderStyle) {
 			error (SWT.ERROR_INVALID_ARGUMENT);
 	}
 	long hwnd = borderHandle ();
-	if (borderStyle != SWT.DEFAULT && (((style & SWT.BORDER) == 0 && nativeBevelEdge () == 0)
-			|| getBorderWidthInPixels () <= 0 || nativeBorderWidth (hwnd, false) <= 0
+	if (bevel != SWT.DEFAULT && (((style & SWT.BORDER) == 0 && compositeBevelState () == SWT.NONE)
+			|| getBorderWidthInPixels () <= 0 || nativeBorderBevelWidth (hwnd, false) <= 0
 			|| this instanceof Shell)) {
 		error (SWT.ERROR_NOT_IMPLEMENTED);
 	}
-	if (this.borderStyle == borderStyle) return;
-	this.borderStyle = borderStyle;
+	if (borderBevel == bevel) return;
+	borderBevel = bevel;
 	OS.RedrawWindow (hwnd, null, 0, OS.RDW_FRAME | OS.RDW_INVALIDATE);
 }
 
-/* Constructor-selected edges are supplied only by their existing owner.
- * Other controls must not reinterpret the overlapping SHADOW_* style bits.
- */
-int nativeBevelEdge () {
-	return 0;
-}
-
-private int effectiveBorderEdge () {
-	return switch (borderStyle) {
+private int effectiveBorderBevelEdge () {
+	return switch (borderBevel) {
 		case SWT.SHADOW_IN -> OS.EDGE_SUNKEN;
 		case SWT.SHADOW_OUT -> OS.EDGE_RAISED;
 		case SWT.SHADOW_ETCHED_IN -> OS.EDGE_ETCHED;
 		case SWT.SHADOW_ETCHED_OUT -> OS.EDGE_BUMP;
-		default -> nativeBevelEdge ();
+		default -> 0;
 	};
 }
 
 /* The actual native ring can be narrower than getBorderWidthInPixels(),
  * which intentionally preserves old layout sizes for custom WS_BORDER themes.
  */
-private int nativeBorderWidth (long hwnd, boolean vertical) {
+private int nativeBorderBevelWidth (long hwnd, boolean vertical) {
 	int extendedStyle = OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE);
 	if ((extendedStyle & OS.WS_EX_CLIENTEDGE) != 0) {
 		return getSystemMetrics (vertical ? OS.SM_CYEDGE : OS.SM_CXEDGE);
@@ -1412,6 +1580,14 @@ int getBorderWidthInPixels () {
     }
     if ((bits1 & OS.WS_EX_STATICEDGE) != 0) {
         return getSystemMetrics(OS.SM_CXBORDER);
+    }
+    // Keep pre-existing WS_EX_WINDOWEDGE reporting unchanged unless explicitly opted in.
+    // SWT's own SHADOW_OUT selection now reserves WS_EX_CLIENTEDGE, so the branch above
+    // returns first. This branch stays for a window whose extended style was changed
+    // outside SWT after SHADOW_OUT: Windows keeps WINDOWEDGE on a window with a dialog
+    // or sizing frame, and the reported width must still match that native edge.
+    if (nativeBorderRelief == SWT.SHADOW_OUT && (bits1 & OS.WS_EX_WINDOWEDGE) != 0) {
+        return getSystemMetrics(OS.SM_CXEDGE);
     }
 	int bits2 = OS.GetWindowLong (borderHandle, OS.GWL_STYLE);
 
@@ -2908,8 +3084,7 @@ void releaseHandle () {
 /**
  * Adds the listener to the collection of listeners who will be notified when the receiver becomes part-visible or
  * part-hidden (see {@link #isPartVisible()}), by sending it one of the messages defined in the
- * <code>PartVisibilityListener</code> interface. SWT sends them itself, once per transition
- * (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * <code>PartVisibilityListener</code> interface. SWT sends them itself, once per transition.
  *
  * @param listener the listener which should be notified
  *
@@ -2958,7 +3133,7 @@ public void removePartVisibilityListener (PartVisibilityListener listener) {
  * Returns <code>true</code> if the receiver is part-visible: the receiver and all its ancestors up to its shell are
  * visible, have a width and height above zero and are not marked with {@link #setPartHidden(boolean)}, and the shell
  * is not minimized. Non-selected tab pages, non-top stack pages and the controls of collapsed expand items are hidden
- * by their containers, so they are not part-visible (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * by their containers, so they are not part-visible.
  *
  * @return the receiver's part visibility state
  *
@@ -6545,12 +6720,64 @@ LRESULT WM_NCLBUTTONDOWN (long wParam, long lParam) {
 }
 
 LRESULT WM_NCPAINT (long wParam, long lParam) {
-	return wmNCPaint (handle, wParam, lParam);
+	LRESULT result = wmNCPaint(handle, wParam, lParam);
+	// An explicit setBorderBevel appearance was drawn last by wmNCPaint; keep it.
+	if (borderBevel != SWT.DEFAULT) return result;
+	// Direct Composite/Canvas has already completed the native GDI bevel.
+	// Other controls retain the Control-level etched or raised path even if
+	// their own non-client callback returned a handled result.
+	if ((result != null && usesCompositeBevelPainter()) || isDisposed()
+			|| !drawsControlEdge(effectiveBorderReliefForPaint())
+			|| borderHandle() != handle) return result;
+	// Let the original class paint its frame before replacing only the bevel pixels.
+	if (result == null) result = new LRESULT(callWindowProc(handle, OS.WM_NCPAINT, wParam, lParam));
+	if (isDisposed()) return result;
+	long dc = OS.GetWindowDC(handle);
+	if (dc != 0) {
+		try {
+			drawControlEtchedRelief(dc);
+		} finally {
+			OS.ReleaseDC(handle, dc);
+		}
+	}
+	return result;
+}
+
+/* Reliefs that the Control edge kernel paints over the native CLIENTEDGE ring:
+ * etched in/out and raised. Sunken relief is the native CLIENTEDGE itself. */
+private static boolean drawsControlEdge(int relief) {
+	return NativeBorderRelief.isEtched(relief) || relief == SWT.SHADOW_OUT;
+}
+
+/* The Control-level relief kernel shared by WM_NCPAINT (window DC) and
+ * WM_PRINT (caller DC): etched in/out and raised. It replaces only the
+ * existing non-client ring. */
+private void drawControlEtchedRelief(long dc) {
+	RECT rect = new RECT();
+	if (!OS.GetWindowRect(handle, rect)) return;
+	int width = rect.right - rect.left;
+	int height = rect.bottom - rect.top;
+	if (width <= 0 || height <= 0) return;
+	int insetX = Math.max(0, getBorderWidthInPixels());
+	int insetY = getSystemMetrics(OS.SM_CYEDGE);
+	/* The custom etched edge may only replace an existing non-client ring.
+	 * Keep native horizontal and vertical metrics separate; refuse a failed
+	 * clip instead of drawing into the window's client area. */
+	if (!excludeNativeFrameClientArea (dc, width, height, insetX, insetY)) return;
+	rect.left = rect.top = 0;
+	rect.right = width;
+	rect.bottom = height;
+	int edge = switch (effectiveBorderReliefForPaint()) {
+		case SWT.SHADOW_ETCHED_IN -> OS.EDGE_ETCHED;
+		case SWT.SHADOW_OUT -> OS.EDGE_RAISED;
+		default -> OS.EDGE_BUMP;
+	};
+	OS.DrawEdge(dc, rect, edge, OS.BF_RECT);
 }
 
 @Override
 LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
-	if (effectiveBorderEdge () == 0 || hwnd != borderHandle ()) {
+	if (effectiveBorderBevelEdge () == 0 || hwnd != borderHandle ()) {
 		return super.wmNCPaint (hwnd, wParam, lParam);
 	}
 	/* Keep the original non-client work, including native scroll bars. Only
@@ -6561,7 +6788,7 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 		long hdc = OS.GetWindowDC (hwnd);
 		if (hdc != 0) {
 			try {
-				drawNativeBorder (hwnd, hdc);
+				drawNativeBorderBevel (hwnd, hdc);
 			} finally {
 				OS.ReleaseDC (hwnd, hdc);
 			}
@@ -6572,7 +6799,7 @@ LRESULT wmNCPaint (long hwnd, long wParam, long lParam) {
 
 @Override
 LRESULT wmPrint (long hwnd, long wParam, long lParam) {
-	if (effectiveBorderEdge () == 0 || hwnd != borderHandle ()
+	if (effectiveBorderBevelEdge () == 0 || hwnd != borderHandle ()
 			|| (lParam & OS.PRF_NONCLIENT) == 0) {
 		return super.wmPrint (hwnd, wParam, lParam);
 	}
@@ -6587,15 +6814,15 @@ LRESULT wmPrint (long hwnd, long wParam, long lParam) {
 	} finally {
 		OS.RestoreDC (wParam, saved);
 	}
-	if (!isDisposed ()) drawNativeBorder (hwnd, wParam);
+	if (!isDisposed ()) drawNativeBorderBevel (hwnd, wParam);
 	return new LRESULT (result);
 }
 
-private void drawNativeBorder (long hwnd, long hdc) {
-	int edge = effectiveBorderEdge ();
+private void drawNativeBorderBevel (long hwnd, long hdc) {
+	int edge = effectiveBorderBevelEdge ();
 	if (edge == 0) return;
-	int borderX = nativeBorderWidth (hwnd, false);
-	int borderY = nativeBorderWidth (hwnd, true);
+	int borderX = nativeBorderBevelWidth (hwnd, false);
+	int borderY = nativeBorderBevelWidth (hwnd, true);
 	if (borderX <= 0 || borderY <= 0) return;
 	RECT rect = new RECT ();
 	if (!OS.GetWindowRect (hwnd, rect)) return;
@@ -6644,7 +6871,27 @@ LRESULT WM_PASTE (long wParam, long lParam) {
 }
 
 LRESULT WM_PRINT (long wParam, long lParam) {
-	return wmPrint (handle, wParam, lParam);
+	LRESULT result = wmPrint (handle, wParam, lParam);
+	// An explicit setBorderBevel appearance was printed last by wmPrint; keep it.
+	if (borderBevel != SWT.DEFAULT) return result;
+	// Printing mirrors WM_NCPAINT: direct Composite/Canvas print their bevel in
+	// Composite.wmPrint; other controls print the Control-level etched or raised relief.
+	if (usesCompositeBevelPainter() || isDisposed() || (lParam & OS.PRF_NONCLIENT) == 0
+			|| !drawsControlEdge(effectiveBorderReliefForPaint())
+			|| borderHandle() != handle) return result;
+	// The native procedure skips a hidden HWND under PRF_CHECKVISIBLE; so does the relief.
+	if ((lParam & OS.PRF_CHECKVISIBLE) != 0 && !OS.IsWindowVisible(handle)) return result;
+	if (result == null) result = new LRESULT(callWindowProc(handle, OS.WM_PRINT, wParam, lParam));
+	if (isDisposed()) return result;
+	// The caller owns this HDC: restore its clipping after drawing the ring.
+	int saved = OS.SaveDC(wParam);
+	if (saved == 0) return result;
+	try {
+		drawControlEtchedRelief(wParam);
+	} finally {
+		OS.RestoreDC(wParam, saved);
+	}
+	return result;
 }
 
 LRESULT WM_PRINTCLIENT (long wParam, long lParam) {

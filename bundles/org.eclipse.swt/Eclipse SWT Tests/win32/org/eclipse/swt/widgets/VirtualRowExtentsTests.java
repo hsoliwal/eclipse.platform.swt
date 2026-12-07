@@ -136,6 +136,95 @@ public class VirtualRowExtentsTests {
 	}
 
 	@Test
+	public void test_prefetchRangeUsesAsymmetricPixelBounds () {
+		VirtualRowExtents extents = extents (5, 10);
+		int [] heights = {5, 20, 10, 0, 15};
+		for (int row = 0; row < heights.length; row++) extents.setExtent (row, heights [row]);
+		for (int offset = 0; offset < 50; offset++) {
+			for (int viewport : new int [] {1, 7, 25}) {
+				for (int before : new int [] {0, 3, 40}) {
+					for (int after : new int [] {0, 9, 100}) {
+						int firstPixel = Math.max (0, offset - before);
+						int lastPixel = offset + viewport - 1 + after;
+						int first = -1, last = -1, start = 0;
+						for (int row = 0; row < heights.length; row++) {
+							int end = start + heights [row];
+							if (end > firstPixel && start <= lastPixel) {
+								if (first == -1) first = row;
+								last = row;
+							}
+							start = end;
+						}
+						int [] range = {-1, -1};
+						extents.visibleRange (offset, viewport, before, after, range);
+						assertArrayEquals (new int [] {first, last + 1}, range,
+								offset + "+" + viewport + " cache " + before + "/" + after);
+					}
+				}
+			}
+		}
+	}
+
+	@Test
+	public void test_emptyAndExtremePrefetchRanges () {
+		int [] range = {-1, -1};
+		extents (0, 10).visibleRange (Long.MAX_VALUE, 1, 20, 30, range);
+		assertArrayEquals (new int [] {0, 0}, range);
+		VirtualRowExtents extents = extents (4, 10);
+		extents.visibleRange (15, 0, Integer.MAX_VALUE, Integer.MAX_VALUE, range);
+		assertArrayEquals (new int [] {1, 1}, range, "an empty viewport has no prefetch demand");
+		extents.visibleRange (Long.MIN_VALUE, 5, Integer.MAX_VALUE, 1, range);
+		assertArrayEquals (new int [] {0, 1}, range, "negative offsets clamp without subtraction overflow");
+		extents.visibleRange (Long.MAX_VALUE - 1, 10, 0, 0, range);
+		assertArrayEquals (new int [] {3, 4}, range, "the positive endpoint saturates");
+		extents.visibleRange (Long.MAX_VALUE - 1, 1, 0, Integer.MAX_VALUE, range);
+		assertArrayEquals (new int [] {3, 4}, range, "prefetch also saturates the endpoint");
+		extents.visibleRange (Long.MAX_VALUE - 1, 10, range);
+		assertArrayEquals (new int [] {3, 4}, range, "the exact viewport uses the same overflow boundary");
+		assertThrows (IllegalArgumentException.class, () -> extents.visibleRange (0, -1, 0, 0, range));
+		assertThrows (IllegalArgumentException.class, () -> extents.visibleRange (0, 1, -1, 0, range));
+		assertThrows (IllegalArgumentException.class, () -> extents.visibleRange (0, 1, 0, -1, range));
+	}
+
+	@Test
+	public void test_removingTheLastMeasurementsRestoresTheEstimate () {
+		VirtualRowExtents extents = extents (5, 10);
+		assertEquals (10, extents.estimate ());
+		extents.setExtent (1, 15);
+		extents.setExtent (3, 30);
+		assertEquals (75, extents.totalExtent ());
+		extents.clearExtent (3);
+		assertEquals (1, extents.measuredCount ());
+		assertEquals (55, extents.totalExtent ());
+		assertEquals (15, extents.extentOf (1));
+		extents.clearExtent (1);
+		assertEquals (0, extents.measuredCount ());
+		assertEquals (50, extents.totalExtent ());
+		extents.setExtent (4, 0);
+		extents.remove (4, 1);
+		assertEquals (0, extents.measuredCount ());
+		assertEquals (40, extents.totalExtent ());
+		extents.setEstimate (7);
+		assertEquals (7, extents.estimate ());
+		assertEquals (28, extents.totalExtent ());
+		extents.setExtent (2, 11);
+		assertEquals (32, extents.totalExtent ());
+		assertEquals (2, extents.rowAt (14));
+	}
+
+	@Test
+	public void test_insertOverflowLeavesSparseStateUnchanged () {
+		VirtualRowExtents extents = extents (Integer.MAX_VALUE, 2);
+		extents.setExtent (Integer.MAX_VALUE - 1, 5);
+		long total = extents.totalExtent ();
+		assertThrows (ArithmeticException.class, () -> extents.insert (0, 1));
+		assertEquals (Integer.MAX_VALUE, extents.rowCount ());
+		assertEquals (1, extents.measuredCount ());
+		assertEquals (5, extents.extentOf (Integer.MAX_VALUE - 1));
+		assertEquals (total, extents.totalExtent ());
+	}
+
+	@Test
 	public void test_anchoringKeepsTheContentInView () {
 		VirtualRowExtents extents = extents (100, 10);
 		long offset = extents.offsetOf (50);

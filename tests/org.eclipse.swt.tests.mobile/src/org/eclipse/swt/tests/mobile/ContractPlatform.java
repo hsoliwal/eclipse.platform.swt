@@ -39,11 +39,12 @@ final class ContractPlatform implements MobilePlatform {
 	String clipboard = "";
 	long next = 1, lastCreated;
 	int connects, disconnects, openedGraphics, closedGraphics;
+	int dpiX = 96, dpiY = 96; // Test-only mutable DPI for layout-cache invalidation contracts.
 	int createdImages, disposedImages, peakImages, imageDraws, presentations;
 	/** Deterministic transport failure, used to prove renderer cleanup paths. */
 	boolean failNextImageDraw;
-	boolean borderStylesSupported, failNextBorderChange;
-	int borderStyleAttempts, borderChanges;
+	boolean borderBevelsSupported, failNextBorderBevelChange;
+	int borderBevelAttempts, borderBevelChanges;
 	boolean reportFocusChanges, queueNativeFocusAcknowledgements, rejectFocusRequests;
 	long focusedPeer, nativeFocusAfterRequest;
 	/** Whether this transport moves pixels inside an image (Graphics.copyArea), and how often it did. */
@@ -54,7 +55,8 @@ final class ContractPlatform implements MobilePlatform {
 	static final class Peer {
 		long parent;
 		int kind,x,y,width,height,selectionStart,selectionEnd,textLimit=Integer.MAX_VALUE;
-		int borderStyle=SWT.DEFAULT;
+		int borderRelief=SWT.DEFAULT;
+		int borderBevel=SWT.DEFAULT;
 		boolean enabled=true,visible,editable=true;
 		String title,label,text="",hint="";
 		int role,state; int[] frame;
@@ -66,18 +68,25 @@ final class ContractPlatform implements MobilePlatform {
 	@Override public void connect(EventSink sink){if(this.sink!=null)throw new AssertionError("Already connected");owner=Thread.currentThread();this.sink=sink;connects++;}
 	@Override public void disconnect(){check();if(!controls.isEmpty()||!images.isEmpty())throw new AssertionError("Leaked native owners: "+controls.size()+" controls, "+images.size()+" images");sink=null;disconnects++;}
 	@Override public int[] displayBounds(){check();return new int[]{0,0,400,600};}
-	@Override public int[] dpi(){check();return new int[]{96,96};}
+	@Override public int[] dpi(){check();return new int[]{dpiX,dpiY};}
 	@Override public int[] safeAreaInsets(){check();return safeInsets;}
 	@Override public long createControl(int kind,long parent,int style){check();if(parent!=0)peer(parent);Peer p=new Peer();p.parent=parent;p.kind=kind;long id=next++;controls.put(id,p);lastCreated=id;return id;}
 	@Override public void disposeControl(long id){peer(id);if(controls.values().stream().anyMatch(p->p.parent==id))throw new AssertionError("Parent destroyed before children");controls.remove(id);}
 	@Override public void setBounds(long id,int x,int y,int w,int h){Peer p=peer(id);p.x=x;p.y=y;p.width=w;p.height=h;}
 	@Override public void setVisible(long id,boolean visible){peer(id).visible=visible;}
 	@Override public void setEnabled(long id,boolean enabled){peer(id).enabled=enabled;}
-	@Override public void setBorderStyle(long id,int style){
-		Peer p=peer(id);borderStyleAttempts++;
-		if(!borderStylesSupported){MobilePlatform.super.setBorderStyle(id,style);return;}
-		if(failNextBorderChange){failNextBorderChange=false;throw new IllegalStateException("Injected native border failure");}
-		p.borderStyle=style;borderChanges++;
+	/* true models a transport without native relief: MobilePlatform's default refusal */
+	boolean refuseBorderRelief;
+	@Override public void setBorderRelief(long id,int relief){
+		if(refuseBorderRelief&&relief!=SWT.DEFAULT)
+			throw new UnsupportedOperationException("Native border relief unavailable on this mobile transport");
+		peer(id).borderRelief=relief;
+	}
+	@Override public void setBorderBevel(long id,int bevel){
+		Peer p=peer(id);borderBevelAttempts++;
+		if(!borderBevelsSupported){MobilePlatform.super.setBorderBevel(id,bevel);return;}
+		if(failNextBorderBevelChange){failNextBorderBevelChange=false;throw new IllegalStateException("Injected native border failure");}
+		p.borderBevel=bevel;borderBevelChanges++;
 	}
 	@Override public void setTitle(long id,String title){peer(id).title=title;}
 	@Override public String getClipboardText(){check();return clipboard;}

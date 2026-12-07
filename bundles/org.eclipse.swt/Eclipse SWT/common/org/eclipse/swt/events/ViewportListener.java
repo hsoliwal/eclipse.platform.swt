@@ -19,8 +19,7 @@ import java.util.*;
 /**
  * Classes which implement this interface provide a method that deals with the window of visible rows of a viewport
  * widget (Tree, Table, List, Grid, the drawn planes): which part of its flattened visible order is on screen, sent by
- * the widget once per coalesced change and never while the widget is not part-visible
- * (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * the widget once per coalesced change and never while the widget is not part-visible.
  * <p>
  * After creating an instance of a class that implements this interface it can be added to a scrollable using the
  * <code>addViewportListener</code> method and removed using the <code>removeViewportListener</code> method.

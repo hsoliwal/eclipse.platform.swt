@@ -542,6 +542,10 @@
       "sha256": "7dab3ca6d4d67fd31ef1098c2e9ae45fe863b4d9200f7f07f90ed58dcd779b1c"
     },
     {
+      "path": "bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/NativeBorderRelief.java",
+      "sha256": "3ac70dc6d4313e2cc7d13879d815f0baa6114d15bba3236f920876a02e34be2a"
+    },
+    {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/SWTEventListener.java",
       "sha256": "161b2e5cf40f454026eea39f009fec70e27d630d662a12523d99e1707710ab10"
     },
@@ -595,7 +599,7 @@
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/SWT.java",
-      "sha256": "1b5d7fc719381d213eb0eac34f67a1fdada3b40fe8b76422532e711edc4f5d7f"
+      "sha256": "d7bdc9879c7c58c071a248db506cec27095e43944b2f5cce780038e2d068f4f1"
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/SWTError.java",
@@ -695,11 +699,15 @@
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/internal/mobile/MobilePlatform.java",
-      "sha256": "615af0894ddc01c3a2dd3cfb2f76637901786b2230ef8d13d4ebdba951e690f7"
+      "sha256": "c626ce81a39de4e7e555875f18f612b22ec0b28ce9b47e5db36359b7d9f33179"
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/internal/mobile/MobileRuntime.java",
       "sha256": "5829ae00e5c167f862588182f48a3eec89b5d2a358de6966f21e682c53de330a"
+    },
+    {
+      "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/internal/mobile/MobileScale.java",
+      "sha256": "8782184c9ca31cc1bdd77e92cc373bfe252d6a9fbd0ce855695c37c38f8191b8"
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/internal/NativeImageLoader.java",
@@ -723,11 +731,11 @@
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/widgets/Composite.java",
-      "sha256": "dcfd25c0f9b75391fbb0566430fc757b01bb2efa974d6f89e0fd1cf1b228df0c"
+      "sha256": "e388bbbe7f991b249d912c1297b8c983cb2d9f6156de4ee4852e9e0753e662c2"
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/widgets/Control.java",
-      "sha256": "aff9e83ba7db7ad6fe652a3888dcc4c836307567cd32864f1fac21da29b7a111"
+      "sha256": "d9c957b0876db19d4c917d92b4af1e17e6de2b704d9880b5bddd7ffe3d2f2cdf"
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/widgets/Decorations.java",
@@ -743,7 +751,7 @@
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/widgets/Link.java",
-      "sha256": "973c50c3ba6650694dff7e15209d1df8ac294e21260e8bfa8c1b7844726e890f"
+      "sha256": "7d59d24bbc51b734809d4fde805ed77ae1c944132dfeeb8d6f75a71360f5c071"
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/mobile/org/eclipse/swt/widgets/LinkParser.java",
@@ -783,7 +791,7 @@
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/ViewportRuntime.java",
-      "sha256": "c1e37f58419f91318f7ad3f7a826e6d420e8c5fb53f70247d6326ec8a3db1f9d"
+      "sha256": "660fa8d3014aa3a6b295fc6f7fbb7de981e350a795631f43728e62ba83785b74"
     },
     {
       "path": "bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/PackedHeapGrowth.java",
@@ -826,11 +834,11 @@
     "android": [
       {
         "path": "bundles/org.eclipse.swt/Eclipse SWT/android/org/eclipse/swt/internal/android/AndroidPixels.java",
-        "sha256": "40e6c76c76fc50e25d0ac99c3e6fc8d274187f41fe226f10124614de76dc5eb4"
+        "sha256": "c8ef724094188d830c025170ef78e9cb89dda6eeadc92e8c30e735c6346a0484"
       },
       {
         "path": "bundles/org.eclipse.swt/Eclipse SWT/android/org/eclipse/swt/internal/android/AndroidPlatform.java",
-        "sha256": "1cdcd27183dce45553fb98a8d9ef837bcb604b6f7f67ae03dedc498e2c0fa453"
+        "sha256": "e424d08411b892f15877990fd8bc74a337b07d814d098ddbf5147ce2c7986965"
       },
       {
         "path": "bundles/org.eclipse.swt/Eclipse SWT/android/org/eclipse/swt/internal/android/SwtActivity.java",
@@ -840,11 +848,11 @@
     "ios": [
       {
         "path": "bundles/org.eclipse.swt/Eclipse SWT/ios/org/eclipse/swt/internal/ios/IOSPlatform.java",
-        "sha256": "37a5fbcac4779a06612a6f45b3a9090b95702ad4963d94252e03fd03afeb7736"
+        "sha256": "63554893938f0fae2666b5746d8a5aad52db0cee9670139f4c4cef75be44fab5"
       },
       {
         "path": "bundles/org.eclipse.swt/Eclipse SWT PI/ios/org/eclipse/swt/internal/ios/OS.java",
-        "sha256": "b0bbff8cf4f820e764586f7855c861102c380c4f885ced58b6dfc6b1aa2d24bf"
+        "sha256": "35e73ed49709a18b7f894c1ed6504b2de3a79d221c173da36fb0c0faf9a4f9da"
       }
     ]
   },
@@ -877,15 +885,15 @@
   "contractSources": [
     {
       "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/ContractPlatform.java",
-      "sha256": "f341743d7a0edce2fc4e0debc3f43f3185a61997fb214d9ba5517838bbb389b8"
+      "sha256": "fdfc0804814b466d2db499a4eac43266d2ccddb5e14d0cd3baddea11910312b9"
     },
     {
       "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileCoreContractTest.java",
-      "sha256": "72f1908ba8d279cedc36e508b0a5caa05ea2e57f0a0b78028231d4952c1829dc"
+      "sha256": "c3c6ab0cb093871ad34b68ee3fd8b77e3bcaca675a41f7ffe2b19d15c9edaaa4"
     },
     {
       "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileCoreContractJUnitTest.java",
-      "sha256": "20c1b7c5a58cc28578d0e5c13fac5074d3fc93f678409cc1f11c023ef28ae828"
+      "sha256": "55842d493f87fd1b4dce279ca69546953d20d191cdf18eefd2b8c6c47ccb9408"
     },
     {
       "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileListContractTest.java",
@@ -901,7 +909,7 @@
     },
     {
       "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileLifecycleContractJUnitTest.java",
-      "sha256": "2d64c7ba0c7bac1e0cc4743bae9257fbe7646a17e12700d6c7dd9fc4072be97b"
+      "sha256": "eb2b853719364c54fe515425814a67e4050222d94160905e8756824114a119da"
     },
     {
       "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileLifecycleContractTest.java",
@@ -916,8 +924,12 @@
       "sha256": "c3c26a525e08872bf4dbb42d56cdd4a6064e9c389153d3e6a01d8f5a07a143b9"
     },
     {
-      "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileBorderContractJUnitTest.java",
-      "sha256": "5326a72550086fbaaa09874c7fb4d41e6d2794d5c2fabf5f0ba8954254f908e1"
+      "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileBorderBevelContractJUnitTest.java",
+      "sha256": "2b8be5bd0160893c672ad89bdc1f39a9713f5365a19cb6930c8e10775fbe8370"
+    },
+    {
+      "path": "tests/org.eclipse.swt.tests.mobile/src/org/eclipse/swt/tests/mobile/MobileScaleContractJUnitTest.java",
+      "sha256": "ceb5fd0dc31834a9badc7e9852d616deceaca6301adf972af0f7d6b19fae5b09"
     }
   ]
 }

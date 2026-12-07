@@ -70,11 +70,12 @@ static void testNativeClientGeometry(void) {
 	check(parent.clientView.clipsToBounds, "native child pixels are clipped to their parent's client area");
 	SWTUIKitView *child = [[SWTUIKitView alloc] initWithFrame:CGRectMake(3, 4, 20, 10)];
 	child.style = SWT(BORDER);
+	check(child.borderRelief == SWT(DEFAULT), "new native view keeps the original SWT.BORDER relief");
 	[parent.clientView addSubview:child];
 	[child layoutSubviews];
 	check(CGPointEqualToPoint([child convertPoint:CGPointMake(1, 1) toView:parent], CGPointMake(5, 6)),
 		"nested native client origin includes parent and child borders");
-	check(CGPointEqualToPoint(swtClientPoint(CGPointMake(7, 9), child.style), CGPointMake(6, 8)),
+	check(CGPointEqualToPoint(swtClientPoint(CGPointMake(7, 9), child.style, child.borderRelief), CGPointMake(6, 8)),
 		"pointer coordinates use the actual native client origin");
 	SWTUIKitGraphics *gc = graphics();
 	CGImageRef snapshot = CGBitmapContextCreateImage(gc.image.context);
@@ -95,7 +96,9 @@ static void testNativeClientGeometry(void) {
 		check((data[i] >> 24) == 0 || data[i] == 0xff808080, "native border uses SWT widget normal shadow");
 	for (int raised = 0; raised <= 1; raised++) {
 		SWTUIKitGraphics *actual = graphics(), *expected = graphics();
-		swtDrawBorder(actual.image.context, CGRectMake(8, 8, 10, 10), SWT(BORDER),
+		/* Control.setBorderBevel is drawn over the default SWT.BORDER ring. */
+		swtDrawBorder(actual.image.context, CGRectMake(8, 8, 10, 10), SWT(BORDER), SWT(DEFAULT));
+		swtDrawBorderBevel(actual.image.context, CGRectMake(8, 8, 10, 10), SWT(BORDER), SWT(DEFAULT),
 			raised ? SWT(SHADOW_OUT) : SWT(SHADOW_IN));
 		expected.background = raised ? 0xffffffff : 0xff808080;
 		expectedRect(expected, CGRectMake(8, 8, 10, 1));
@@ -241,8 +244,28 @@ static void testRegistryFreeHeap(void) {
 	free(registry.values); free(registry.generation); free(registry.freeHeap);
 }
 
+static void testLinkVoiceOverTraits(void) {
+	UIAccessibilityTraits link = swtAccessibilityTraits(SWT(ROLE_LINK), 0, YES);
+	check((link & UIAccessibilityTraitLink) != 0, "SWT Link has the native VoiceOver link trait");
+	check((link & UIAccessibilityTraitButton) == 0, "SWT Link cannot silently become a button");
+	check((link & UIAccessibilityTraitNotEnabled) == 0, "enabled Link is announced as enabled");
+	UIAccessibilityTraits disabled = swtAccessibilityTraits(SWT(ROLE_LINK), SWT(STATE_DISABLED), YES);
+	check((disabled & UIAccessibilityTraitLink) != 0 && (disabled & UIAccessibilityTraitNotEnabled) != 0,
+		"disabled Link retains its link identity and disabled state");
+	UIAccessibilityTraits disabledPeer = swtAccessibilityTraits(SWT(ROLE_LINK), 0, NO);
+	check((disabledPeer & UIAccessibilityTraitNotEnabled) != 0,
+		"native disabled View must not advertise an enabled Link");
+	check((swtAccessibilityTraits(SWT(ROLE_PUSHBUTTON), 0, YES) & UIAccessibilityTraitButton) != 0,
+		"existing SWT push button VoiceOver mapping is unchanged");
+	check((swtAccessibilityTraits(SWT(ROLE_LABEL), 0, YES) & UIAccessibilityTraitStaticText) != 0,
+		"existing SWT label VoiceOver mapping is unchanged");
+	check((swtAccessibilityTraits(SWT(ROLE_SLIDER), 0, YES) & UIAccessibilityTraitAdjustable) != 0,
+		"existing SWT slider VoiceOver mapping is unchanged");
+}
+
 int main(void) {
 	@autoreleasepool {
+		testLinkVoiceOverTraits();
 		testRegistryFreeHeap();
 		testModifierKeys();
 		testNativeClientGeometry();

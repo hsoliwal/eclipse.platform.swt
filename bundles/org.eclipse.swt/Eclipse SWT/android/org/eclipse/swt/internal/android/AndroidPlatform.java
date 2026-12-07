@@ -55,6 +55,7 @@ import android.widget.FrameLayout;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.accessibility.ACC;
 import org.eclipse.swt.internal.mobile.MobilePlatform;
+import org.eclipse.swt.internal.mobile.MobileScale;
 
 /** Android OS binding. Each SWT Control owns one actual Android view. */
 public final class AndroidPlatform implements MobilePlatform {
@@ -263,21 +264,6 @@ public final class AndroidPlatform implements MobilePlatform {
 		});
 	}
 	@Override public void disposeControl(long peer) { checkThread(); ui(() -> { releasePeer(controls.get(peer)); return null; }); }
-	@Override public void setBorderStyle(long peer, int style) {
-		checkThread();
-		if (style != SWT.DEFAULT && style != SWT.SHADOW_IN && style != SWT.SHADOW_OUT)
-			throw new UnsupportedOperationException("This native border supports inset and outset only");
-		ui(() -> {
-			PeerView view = controls.get(peer);
-			if (style != SWT.DEFAULT && view.borderWidth() == 0)
-				throw new UnsupportedOperationException("Control has no native border");
-			if (view.borderStyle != style) {
-				view.borderStyle = style;
-				view.invalidate();
-			}
-			return null;
-		});
-	}
 	private void releaseTree(PeerView view) {
 		// Reused registry slots do not imply native parent/child ordering.
 		while (view.getChildCount() != 0) {
@@ -314,6 +300,35 @@ public final class AndroidPlatform implements MobilePlatform {
 		});
 	}
 	@Override public void setVisible(long peer, boolean value) { checkThread(); ui(() -> { controls.get(peer).setVisibility(value ? View.VISIBLE : View.INVISIBLE); return null; }); }
+	@Override public void setBorderRelief(long peer, int relief) {
+		checkThread();
+		if (!org.eclipse.swt.internal.NativeBorderRelief.isValid(relief)) throw new IllegalArgumentException("Invalid native relief");
+		ui(() -> {
+			PeerView view = controls.get(peer);
+			if (view.borderRelief != relief) {
+				view.borderRelief = relief;
+				view.releaseSnapshot();
+				view.requestLayout();
+				view.invalidate();
+			}
+			return null;
+		});
+	}
+	@Override public void setBorderBevel(long peer, int bevel) {
+		checkThread();
+		if (bevel != SWT.DEFAULT && bevel != SWT.SHADOW_IN && bevel != SWT.SHADOW_OUT)
+			throw new UnsupportedOperationException("This native border supports inset and outset only");
+		ui(() -> {
+			PeerView view = controls.get(peer);
+			if (bevel != SWT.DEFAULT && view.borderWidth() == 0)
+				throw new UnsupportedOperationException("Control has no native border");
+			if (view.borderBevel != bevel) {
+				view.borderBevel = bevel;
+				view.invalidate();
+			}
+			return null;
+		});
+	}
 	@Override public void setEnabled(long peer, boolean value) {
 		checkThread();
 		ui(() -> {
@@ -422,13 +437,12 @@ public final class AndroidPlatform implements MobilePlatform {
 		Bitmap target = ui(() -> {
 			if (!active || !root.isShown() || !root.hasWindowFocus()) throw new IllegalStateException("Visible focused Android window required");
 			int[] location = new int[2]; root.getLocationInWindow(location);
-			int left = Math.addExact(location[0] + root.getPaddingLeft(), physical(x));
-			int top = Math.addExact(location[1] + root.getPaddingTop(), physical(y));
-			int right = Math.addExact(left, physical(width));
-			int bottom = Math.addExact(top, physical(height));
-			if (x < 0 || y < 0 || right > location[0] + root.getWidth() - root.getPaddingRight() || bottom > location[1] + root.getHeight() - root.getPaddingBottom()) throw new IllegalArgumentException("Capture outside visible SWT window");
+			// displayBounds() rounds the content box to logical pixels; that whole reported area is capturable.
+			int[] source = MobileScale.captureSource(density, location[0] + root.getPaddingLeft(), location[1] + root.getPaddingTop(),
+					location[0] + root.getWidth() - root.getPaddingRight(), location[1] + root.getHeight() - root.getPaddingBottom(),
+					x, y, width, height);
 			Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-			try { PixelCopy.request(activity.getWindow(), new Rect(left, top, right, bottom), bitmap,
+			try { PixelCopy.request(activity.getWindow(), new Rect(source[0], source[1], source[2], source[3]), bitmap,
 				result -> { status[0] = result; completed.countDown();
 					if (abandoned.get() && recycled.compareAndSet(false, true)) bitmap.recycle(); }, main); }
 			catch (RuntimeException | Error failure) { bitmap.recycle(); throw failure; }
@@ -450,8 +464,8 @@ public final class AndroidPlatform implements MobilePlatform {
 	}
 	@Override public Graphics graphics(long image) { checkThread(); return new AndroidGraphics(images.get(image)); }
 
-	private int physical(int logical) { return Math.round(logical * density); }
-	private int logical(int physical) { return Math.round(physical / density); }
+	private int physical(int logical) { return MobileScale.physical(logical, density); }
+	private int logical(int physical) { return MobileScale.logical(physical, density); }
 	private void callback(Runnable task) { try { task.run(); } catch (Throwable failure) { callbackFailure.compareAndSet(null, failure); } }
 	private <T> T ui(Callable<T> task) {
 		if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -485,11 +499,12 @@ public final class AndroidPlatform implements MobilePlatform {
 		int textLimit = Integer.MAX_VALUE;
 		final long parent;
 		int logicalX, logicalY, logicalWidth, logicalHeight;
+		int borderRelief = SWT.DEFAULT;
+		int borderBevel = SWT.DEFAULT;
 		int role, accessibleState;
 		boolean fillViewport;
 		Bitmap front;
 		final Paint borderPaint = new Paint();
-		int borderStyle = SWT.DEFAULT;
 		int pointer = -1;
 		PeerView(int kind, long parent, int style) {
 			super(activity);
@@ -594,7 +609,13 @@ public final class AndroidPlatform implements MobilePlatform {
 			}
 			return new ViewGroup.LayoutParams(physical(logicalWidth), physical(logicalHeight));
 		}
-		private int borderWidth() { return (style & SWT.BORDER) == 0 ? 0 : 1; }
+		private int borderWidth() {
+			return switch (borderRelief) {
+				case SWT.SHADOW_NONE -> 0;
+				case SWT.DEFAULT -> (style & SWT.BORDER) == 0 ? 0 : 1;
+				default -> 2;
+			};
+		}
 		private void releaseEmptyClientSnapshot() {
 			int border = borderWidth();
 			if (logicalWidth <= border * 2 || logicalHeight <= border * 2) releaseSnapshot();
@@ -604,14 +625,16 @@ public final class AndroidPlatform implements MobilePlatform {
 		}
 		@Override protected void onMeasure(int width, int height) {
 			int measuredWidth = MeasureSpec.getSize(width), measuredHeight = MeasureSpec.getSize(height);
-			if (borderWidth() != 0) {
-				// Round the client endpoints independently; symmetric rounded
-				// borders remove an extra pixel at fractional display densities.
-				int left = Math.min(measuredWidth, physical(1));
-				int top = Math.min(measuredHeight, physical(1));
-				int right = Math.max(0, measuredWidth - physical(Math.max(0, logical(measuredWidth) - 1)));
-				int bottom = Math.max(0, measuredHeight - physical(Math.max(0, logical(measuredHeight) - 1)));
-				setPadding(left, top, right, bottom);
+			int border = borderWidth();
+			if (border != 0) {
+				// Round client endpoints independently, including fractional density.
+				int left = Math.min(measuredWidth, physical(border));
+				int top = Math.min(measuredHeight, physical(border));
+				int right = Math.max(0, measuredWidth - physical(Math.max(0, logical(measuredWidth) - border)));
+				int bottom = Math.max(0, measuredHeight - physical(Math.max(0, logical(measuredHeight) - border)));
+				setPadding(left, top, Math.min(right, measuredWidth), Math.min(bottom, measuredHeight));
+			} else {
+				setPadding(0, 0, 0, 0);
 			}
 			setMeasuredDimension(measuredWidth, measuredHeight);
 			for (int i = 0; i < getChildCount(); i++) {
@@ -639,15 +662,50 @@ public final class AndroidPlatform implements MobilePlatform {
 			int right = Math.max(left, getWidth() - getPaddingRight());
 			int bottom = Math.max(top, getHeight() - getPaddingBottom());
 			if (borderWidth() != 0) {
-				borderPaint.setColor(borderStyle == SWT.SHADOW_OUT ? 0xffffffff : 0xff808080);
-				canvas.drawRect(0, 0, getWidth(), top, borderPaint);
-				canvas.drawRect(0, top, left, bottom, borderPaint);
-				borderPaint.setColor(borderStyle == SWT.SHADOW_IN ? 0xffffffff : 0xff808080);
-				canvas.drawRect(0, bottom, getWidth(), getHeight(), borderPaint);
-				canvas.drawRect(right, top, getWidth(), bottom, borderPaint);
+				if (borderRelief == SWT.DEFAULT) {
+					borderPaint.setColor(0xff808080);
+					canvas.drawRect(0, 0, getWidth(), top, borderPaint);
+					canvas.drawRect(0, bottom, getWidth(), getHeight(), borderPaint);
+					canvas.drawRect(0, top, left, bottom, borderPaint);
+					canvas.drawRect(right, top, getWidth(), bottom, borderPaint);
+				} else {
+					int scheme = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+					boolean darkTheme = scheme == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+					int light = darkTheme ? 0xff888888 : 0xffeeeeee;
+					int dark = darkTheme ? 0xff202020 : 0xff505050;
+					boolean raised = borderRelief == SWT.SHADOW_OUT || borderRelief == SWT.SHADOW_ETCHED_OUT;
+					int step = Math.max(1, physical(1));
+					paintReliefRing(canvas, 0, step, raised ? light : dark, raised ? dark : light);
+					if (borderWidth() > 1) {
+						boolean etched = borderRelief == SWT.SHADOW_ETCHED_IN || borderRelief == SWT.SHADOW_ETCHED_OUT;
+						paintReliefRing(canvas, step, Math.max(1, physical(2) - step),
+								(raised ^ etched) ? light : dark, (raised ^ etched) ? dark : light);
+					}
+				}
+				if (borderBevel != SWT.DEFAULT) {
+					// Control.setBorderBevel is drawn last, over the whole existing border.
+					borderPaint.setColor(borderBevel == SWT.SHADOW_OUT ? 0xffffffff : 0xff808080);
+					canvas.drawRect(0, 0, getWidth(), top, borderPaint);
+					canvas.drawRect(0, top, left, bottom, borderPaint);
+					borderPaint.setColor(borderBevel == SWT.SHADOW_IN ? 0xffffffff : 0xff808080);
+					canvas.drawRect(0, bottom, getWidth(), getHeight(), borderPaint);
+					canvas.drawRect(right, top, getWidth(), bottom, borderPaint);
+				}
 			}
 			if (right > left && bottom > top && front != null && !front.isRecycled())
 				canvas.drawBitmap(front, null, new Rect(left, top, right, bottom), null);
+		}
+		private void paintReliefRing(Canvas canvas, int inset, int thickness, int topLeft, int bottomRight) {
+			int l = Math.max(0, inset), t = Math.max(0, inset);
+			int r = Math.max(l, getWidth() - inset), b = Math.max(t, getHeight() - inset);
+			if (l >= r || t >= b) return;
+			int h = Math.min(thickness, b - t), w = Math.min(thickness, r - l);
+			borderPaint.setColor(topLeft);
+			canvas.drawRect(l, t, r, t + h, borderPaint);
+			canvas.drawRect(l, t + h, l + w, b, borderPaint);
+			borderPaint.setColor(bottomRight);
+			canvas.drawRect(l + w, b - h, r, b, borderPaint);
+			canvas.drawRect(r - w, t + h, r, b - h, borderPaint);
 		}
 		@Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
 			super.onSizeChanged(w, h, oldw, oldh);

@@ -969,9 +969,19 @@ int getBorderWidthInPixels () {
 	return 0;
 }
 
+/**
+ * A single-line GtkEntry owns its own frame; a multi-line Text keeps the
+ * Scrollable frame owner (its GtkScrolledWindow).
+ */
 @Override
 long borderHandle () {
 	return (style & SWT.MULTI) != 0 ? super.borderHandle () : handle;
+}
+
+/* Control.setBorderBevel: multi-line Text keeps the Scrollable frame owner. */
+@Override
+long borderBevelHandle () {
+	return (style & SWT.MULTI) != 0 ? super.borderBevelHandle () : handle;
 }
 
 /**

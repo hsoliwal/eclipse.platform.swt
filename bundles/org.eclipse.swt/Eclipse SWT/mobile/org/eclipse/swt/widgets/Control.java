@@ -18,6 +18,7 @@ import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.*;
 import org.eclipse.swt.graphics.*;
 import org.eclipse.swt.internal.ExceptionStash;
+import org.eclipse.swt.internal.NativeBorderRelief;
 import org.eclipse.swt.internal.mobile.MobilePlatform;
 
 /** One SWT control owns one native view, its bounds, and its drawing image. */
@@ -30,11 +31,13 @@ public abstract class Control extends Widget implements Drawable {
 	private Rectangle damage;
 	private boolean visible = true, enabled = true, paintQueued;
 	private int redrawDepth, paintDepth;
-	private int borderStyle = SWT.DEFAULT;
 	private Color foreground, background;
 	private Font font;
 	private Object layoutData;
 	private String toolTipText;
+	private int nativeBorderRelief = SWT.DEFAULT;
+	/* Control.setBorderBevel: appearance of the existing border, its own state. */
+	private int borderBevel = SWT.DEFAULT;
 
 	public Control(Composite parent, int style) {
 		super(parent, style); this.parent = parent;
@@ -100,34 +103,73 @@ public abstract class Control extends Widget implements Drawable {
 	public void setLocation(Point p) { if (p == null) SWT.error(SWT.ERROR_NULL_ARGUMENT); setLocation(p.x, p.y); }
 	public void setSize(int width, int height) { setBounds(bounds.x, bounds.y, width, height); }
 	public void setSize(Point p) { if (p == null) SWT.error(SWT.ERROR_NULL_ARGUMENT); setSize(p.x, p.y); }
-	public int getBorderWidth() { checkWidget(); return (style & SWT.BORDER) == 0 ? 0 : 1; }
+	/** Returns SWT.DEFAULT until an explicit native relief override is requested. */
+	public int getBorderRelief() { checkWidget(); return nativeBorderRelief; }
 	/**
-	 * Returns the independently selected native border appearance, or
-	 * {@link SWT#DEFAULT} when the original appearance is selected.
+	 * Changes the border of this control's existing native peer. Native geometry,
+	 * snapshots and input transforms remain owned by the platform Control.
+	 */
+	public void setBorderRelief(int relief) {
+		checkWidget();
+		if (!NativeBorderRelief.isValid(relief)) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+		if (relief == nativeBorderRelief) return;
+		int oldWidth = getBorderWidth();
+		try { display.internal_platform().setBorderRelief(peer, relief); }
+		catch (UnsupportedOperationException unsupported) {
+			SWT.error(SWT.ERROR_NOT_IMPLEMENTED, unsupported);
+		}
+		nativeBorderRelief = relief;
+		if (oldWidth != getBorderWidth()) {
+			Image previous = image; image = null; damage = null;
+			if (previous != null) previous.internal_disposeWhenUnused();
+			if (this instanceof Composite composite) composite.layout(true);
+			if (!disposed && parent != null && !parent.isDisposed()) parent.layout(new Control[] { this });
+		}
+		if (!disposed) redrawAll();
+	}
+
+	/** Alias for getBorderRelief: the original mobile peer owns one border state. */
+	public int getBorderStyle() { return getBorderRelief(); }
+
+	/** Delegates to the existing native MobilePlatform border-relief operation. */
+	public void setBorderStyle(int style) { setBorderRelief(style); }
+
+	/**
+	 * Returns the independently selected appearance of the receiver's existing
+	 * native border, or {@link SWT#DEFAULT} when the original appearance and any
+	 * relief selected with {@link #setBorderRelief(int)} are shown.
 	 *
 	 * @return the border appearance
 	 * @exception org.eclipse.swt.SWTException <ul>
 	 * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
 	 * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
 	 * </ul>
-	 * @see #setBorderStyle(int)
+	 * @see #setBorderBevel(int)
 	 * @since 3.138
 	 */
-	public int getBorderStyle() { checkWidget(); return borderStyle; }
+	public int getBorderBevel() { checkWidget(); return borderBevel; }
 
 	/**
 	 * Changes the appearance of the receiver's existing {@link SWT#BORDER}.
 	 * The native control, border width, client area and input coordinates are
 	 * preserved. The argument is independent of the constructor's style bits.
-	 * {@link SWT#DEFAULT} restores the original appearance.
+	 * {@link SWT#DEFAULT} restores the original appearance, including any relief
+	 * selected with {@link #setBorderRelief(int)}; an explicit appearance is drawn
+	 * over that relief. This property never removes a border, so
+	 * {@link SWT#SHADOW_NONE} is not a permitted value.
 	 * <p>
 	 * Android and iOS support {@link SWT#SHADOW_IN} and {@link SWT#SHADOW_OUT}.
 	 * Their existing one-point border cannot accommodate two etched rings, so
 	 * {@link SWT#SHADOW_ETCHED_IN} and {@link SWT#SHADOW_ETCHED_OUT} are refused.
-	 * A transport without this capability refuses an explicit style.
+	 * Every <code>Shell</code>, every control without a visible border and every
+	 * transport without this capability refuses an explicit appearance.
+	 * </p><p>
+	 * For the native relief itself, which may add or remove the border and
+	 * change its width, see {@link #setBorderStyle(int)} and
+	 * {@link #setBorderRelief(int)}.
 	 * </p>
 	 *
-	 * @param value DEFAULT, SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN or SHADOW_ETCHED_OUT
+	 * @param bevel DEFAULT, SHADOW_IN, SHADOW_OUT, SHADOW_ETCHED_IN or SHADOW_ETCHED_OUT
 	 * @exception IllegalArgumentException <ul>
 	 * <li>ERROR_INVALID_ARGUMENT - if the value is not a permitted appearance</li>
 	 * </ul>
@@ -138,25 +180,38 @@ public abstract class Control extends Widget implements Drawable {
 	 * @exception org.eclipse.swt.SWTError <ul>
 	 * <li>ERROR_NOT_IMPLEMENTED - if this control has no supported native border</li>
 	 * </ul>
+	 * @see #getBorderBevel()
+	 * @see #setBorderStyle(int)
+	 * @see #setBorderRelief(int)
 	 * @since 3.138
 	 */
-	public void setBorderStyle(int value) {
+	public void setBorderBevel(int bevel) {
 		checkWidget();
-		switch (value) {
+		switch (bevel) {
 			case SWT.DEFAULT, SWT.SHADOW_IN, SWT.SHADOW_OUT,
 					SWT.SHADOW_ETCHED_IN, SWT.SHADOW_ETCHED_OUT -> { }
 			default -> SWT.error(SWT.ERROR_INVALID_ARGUMENT);
 		}
-		if (value == borderStyle) return;
-		if (value != SWT.DEFAULT && ((style & SWT.BORDER) == 0
-				|| value == SWT.SHADOW_ETCHED_IN || value == SWT.SHADOW_ETCHED_OUT))
+		if (bevel == borderBevel) return;
+		if (bevel != SWT.DEFAULT && ((style & SWT.BORDER) == 0 || getBorderWidth() == 0
+				|| this instanceof Shell
+				|| bevel == SWT.SHADOW_ETCHED_IN || bevel == SWT.SHADOW_ETCHED_OUT))
 			SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
 		try {
-			display.internal_platform().setBorderStyle(peer, value);
+			display.internal_platform().setBorderBevel(peer, bevel);
 		} catch (UnsupportedOperationException failure) {
 			SWT.error(SWT.ERROR_NOT_IMPLEMENTED, failure);
 		}
-		borderStyle = value;
+		borderBevel = bevel;
+	}
+
+	public int getBorderWidth() {
+		checkWidget();
+		return switch (nativeBorderRelief) {
+			case SWT.SHADOW_NONE -> 0;
+			case SWT.DEFAULT -> (style & SWT.BORDER) == 0 ? 0 : 1;
+			default -> 2;
+		};
 	}
 	private Rectangle clientBounds() {
 		int trim = getBorderWidth() * 2;
@@ -328,18 +383,27 @@ public abstract class Control extends Widget implements Drawable {
 		try {
 			gc.setClipping(savedClip.intersection(new Rectangle(x, y, bounds.width, bounds.height)));
 			if (border != 0) {
-				gc.setBackground(display.getSystemColor(borderStyle == SWT.SHADOW_OUT
-						? SWT.COLOR_WIDGET_HIGHLIGHT_SHADOW : SWT.COLOR_WIDGET_NORMAL_SHADOW));
-				gc.fillRectangle(x, y, bounds.width, 1);
-				if (bounds.height > 2) {
-					gc.fillRectangle(x, y + 1, 1, bounds.height - 2);
+				Color light = display.getSystemColor(SWT.COLOR_WIDGET_HIGHLIGHT_SHADOW);
+				Color dark = display.getSystemColor(SWT.COLOR_WIDGET_DARK_SHADOW);
+				if (nativeBorderRelief == SWT.DEFAULT) {
+					printBorderRing(gc, x, y, bounds.width, bounds.height, 0,
+							display.getSystemColor(SWT.COLOR_WIDGET_NORMAL_SHADOW),
+							display.getSystemColor(SWT.COLOR_WIDGET_NORMAL_SHADOW));
+				} else {
+					boolean raised = nativeBorderRelief == SWT.SHADOW_OUT
+							|| nativeBorderRelief == SWT.SHADOW_ETCHED_OUT;
+					boolean etched = nativeBorderRelief == SWT.SHADOW_ETCHED_IN
+							|| nativeBorderRelief == SWT.SHADOW_ETCHED_OUT;
+					printBorderRing(gc, x, y, bounds.width, bounds.height, 0,
+							raised ? light : dark, raised ? dark : light);
+					printBorderRing(gc, x, y, bounds.width, bounds.height, 1,
+							(raised ^ etched) ? light : dark, (raised ^ etched) ? dark : light);
 				}
-				if (borderStyle != SWT.DEFAULT)
-					gc.setBackground(display.getSystemColor(borderStyle == SWT.SHADOW_IN
-							? SWT.COLOR_WIDGET_HIGHLIGHT_SHADOW : SWT.COLOR_WIDGET_NORMAL_SHADOW));
-				if (bounds.height > 1) gc.fillRectangle(x, y + bounds.height - 1, bounds.width, 1);
-				if (bounds.height > 2) {
-					if (bounds.width > 1) gc.fillRectangle(x + bounds.width - 1, y + 1, 1, bounds.height - 2);
+				if (borderBevel != SWT.DEFAULT) {
+					// Control.setBorderBevel is drawn last, over every ring of the existing border.
+					for (int ring = 0; ring < border; ring++) {
+						printBorderBevelRing(gc, x, y, bounds.width, bounds.height, ring);
+					}
 				}
 			}
 			int clientX = Math.addExact(x, border), clientY = Math.addExact(y, border);
@@ -350,6 +414,33 @@ public abstract class Control extends Widget implements Drawable {
 			}
 		} finally { gc.setBackground(savedBackground); gc.setClipping(savedClip); }
 		return true;
+	}
+	/** Control.setBorderBevel ring: leading top/left and trailing bottom/right bands, as on Android and iOS. */
+	private void printBorderBevelRing(GC gc, int x, int y, int width, int height, int inset) {
+		int l = x + inset, t = y + inset;
+		int w = Math.max(0, width - inset * 2), h = Math.max(0, height - inset * 2);
+		if (w <= 0 || h <= 0) return;
+		gc.setBackground(display.getSystemColor(borderBevel == SWT.SHADOW_OUT
+				? SWT.COLOR_WIDGET_HIGHLIGHT_SHADOW : SWT.COLOR_WIDGET_NORMAL_SHADOW));
+		gc.fillRectangle(l, t, w, 1);
+		if (h > 2) gc.fillRectangle(l, t + 1, 1, h - 2);
+		gc.setBackground(display.getSystemColor(borderBevel == SWT.SHADOW_IN
+				? SWT.COLOR_WIDGET_HIGHLIGHT_SHADOW : SWT.COLOR_WIDGET_NORMAL_SHADOW));
+		if (h > 1) gc.fillRectangle(l, t + h - 1, w, 1);
+		if (h > 2 && w > 1) gc.fillRectangle(l + w - 1, t + 1, 1, h - 2);
+	}
+	/** Draw one clipped two-tone ring into an existing GC without allocating a wrapper widget. */
+	private static void printBorderRing(GC gc, int x, int y, int width, int height,
+			int inset, Color topLeft, Color bottomRight) {
+		int l = x + inset, t = y + inset;
+		int w = Math.max(0, width - inset * 2), h = Math.max(0, height - inset * 2);
+		if (w <= 0 || h <= 0) return;
+		gc.setBackground(topLeft);
+		gc.fillRectangle(l, t, w, 1);
+		if (h > 1) gc.fillRectangle(l, t + 1, 1, h - 1);
+		gc.setBackground(bottomRight);
+		if (w > 1) gc.fillRectangle(l + 1, t + h - 1, w - 1, 1);
+		if (w > 1 && h > 2) gc.fillRectangle(l + w - 1, t + 1, 1, h - 2);
 	}
 	@Override public long internal_new_GC(GCData data) {
 		checkWidget(); data.device = display; data.control = this; data.image = ensureImage(); return data.image.internal_handle();

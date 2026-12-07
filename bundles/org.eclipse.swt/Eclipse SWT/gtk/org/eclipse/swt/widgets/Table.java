@@ -66,7 +66,7 @@ import org.eclipse.swt.internal.gtk4.*;
  * <dt><b>Styles:</b></dt>
  * <dd>SINGLE, MULTI, CHECK, FULL_SELECTION, HIDE_SELECTION, VIRTUAL, NO_SCROLL, NO_SEARCH</dd>
  * <dt><b>Events:</b></dt>
- * <dd>Selection, DefaultSelection, SetData, MeasureItem, EraseItem, PaintItem</dd>
+ * <dd>Selection, DefaultSelection, SetData, MeasureItem, EraseItem, PaintItem, EmptinessChanged</dd>
  * </dl>
  * <p>
  * Note: Only one of the styles SINGLE, and MULTI may be specified.
@@ -104,13 +104,28 @@ public class Table extends Composite {
 	int virtualFocusIndex = -1, virtualAnchorIndex = -1, virtualCallbackDepth;
 	double virtualPixelRemainder;
 	boolean reconcilingVirtualView, virtualViewScheduled, virtualViewChanged;
-	boolean updatingVirtualAdjustment, updatingVirtualGeometry, virtualViewRangeDirty;
+	boolean updatingVirtualAdjustment, updatingVirtualGeometry, virtualViewRangeDirty, virtualScrollBarMoved;
 	int itemCount, columnCount, lastIndexOf, sortDirection;
 	int selectionCountOnPress,selectionCountOnRelease;
 	long ignoreCell;
 	TableItem [] items;
 	VirtualItemStorage<TableItem> virtualItems;
 	VirtualViewportPlanner virtualViewport;
+	/* The VirtualPageSource feeding this VIRTUAL table through its host hooks (pageSourceHost), or null */
+	VirtualPageSource pageSource;
+	/** Facade-free answers given in paint callbacks (proof counter). */
+	int pagePaintAnswers;
+	/* getItemHeight measures the first row through the cell data functions: not a paint of that row */
+	boolean pageMeasuring;
+	/* Widest page-source row of a table without columns measured since the last settle (applied when the queue drains). */
+	int pageWidest;
+	/*
+	 * Parent-owned per-row check bits of a VIRTUAL table in the native model (lanes LANE_CHECKED and LANE_GRAYED,
+	 * one bit per logical row, allocated on the first set bit): they survive the release of a transient facade.
+	 */
+	VirtualBitLanes rowLanes;
+	static final int LANE_CHECKED = 0;
+	static final int LANE_GRAYED = 1;
 	TableColumn [] columns;
 	TableItem currentItem;
 	TableColumn sortColumn;
@@ -133,6 +148,10 @@ public class Table extends Composite {
 
 	private long headerCSSProvider;
 
+	static {
+		VirtualPageSource.tableHost = Table::pageSourceHost;
+	}
+
 	static final int CHECKED_COLUMN = 0;
 	static final int GRAYED_COLUMN = 1;
 	static final int FOREGROUND_COLUMN = 2;
@@ -148,6 +167,12 @@ public class Table extends Composite {
 	static final int CELL_TYPES = CELL_SURFACE + 1;
 	static final byte [] VIRTUAL_MODEL_ITEM_COUNT =
 			Converter.wcsToMbcs ("swt-item-count", true);
+	/*
+	 * "true" makes a GTK3 VIRTUAL table attach only its visible rows plus overscan to the GtkTreeView (the bounded
+	 * view), so the native view keeps no node per logical row and a count change does not rebuild one. By default the
+	 * whole logical model is attached (one GtkTreeView node per row) until the bounded view passes the full-model
+	 * table's tests as the default.
+	 */
 	static final String VIRTUAL_BOUNDED_VIEW_PROPERTY =
 			"org.eclipse.swt.internal.gtk.virtualTableBoundedView";
 
@@ -191,6 +216,7 @@ public Table (Composite parent, int style) {
 
 @Override
 void _addListener (int eventType, Listener listener) {
+	if (eventType == SWT.EmptinessChanged) Emptiness.watch (this);
 	super._addListener (eventType, listener);
 	if (!ownerDraw) {
 		switch (eventType) {
@@ -214,6 +240,11 @@ TableItem _getItem (int index) {
     }
 	item = new TableItem (this, SWT.NONE, index, false);
 	virtualItems.put (index, item);
+	/*
+	 * With a page source, paint creates no facades (answerPageCell), so a facade created here is for a
+	 * caller's API: fill it now from the source, as the classic paint-time SetData would have.
+	 */
+	if (pageSource != null && !pageSource.paintRequest && currentItem == null) checkData (item);
 	return item;
 }
 
@@ -237,6 +268,42 @@ int materializedIndex (int position) {
 	return (style & SWT.VIRTUAL) != 0 ? virtualItems.indexAt (position) : position;
 }
 
+/* Parent-owned check bit of a materialized row of a VIRTUAL native-model table (TableItem's check state). */
+boolean virtualRowBit (TableItem item, int lane) {
+	if (rowLanes == null) return false;
+	int index = virtualItems.indexOfIdentity (item);
+	return index >= 0 && rowLanes.get (lane, index);
+}
+
+void virtualRowBit (TableItem item, int lane, boolean value) {
+	int index = virtualItems.indexOfIdentity (item);
+	if (index < 0) throw new IllegalStateException ("materialized item is not in storage");
+	if (rowLanes == null) {
+		if (!value) return;
+		rowLanes = new VirtualBitLanes (2);
+		rowLanes.setLength (itemCount);
+	}
+	rowLanes.set (lane, index, value);
+}
+
+/* Check bit of a row by index, with or without a facade (answerPageCell). */
+boolean virtualRowBit (int index, int lane) {
+	return rowLanes != null && rowLanes.get (lane, index);
+}
+
+/*
+ * Table.clear resets the check bits of the rows it clears (TableItem.clear); a row whose facade was released keeps its
+ * bits only in the lanes, so they are reset here for the rows in [start, end] without a facade.
+ */
+void clearRowLanes (int start, int end) {
+	if (rowLanes == null || !usesVirtualNativeModel () || start > end) return;
+	for (int lane = LANE_CHECKED; lane <= LANE_GRAYED; lane++) {
+		for (int index = rowLanes.nextSet (lane, start); index >= 0 && index <= end; index = rowLanes.nextSet (lane, index + 1)) {
+			if (virtualItems.get (index) == null) rowLanes.set (lane, index, false);
+		}
+	}
+}
+
 void virtualItemChanged (TableItem item) {
     if ((style & SWT.VIRTUAL) == 0 || handle == 0) {
         return;
@@ -255,6 +322,13 @@ void updateVirtualViewport () {
     }
 	if (usesBoundedVirtualView ()) {
 		updateVirtualViewportGeometry ();
+		/*
+		 * A hidden or zero-width table has no visible rows, as below. Its attached rows stay planned from the client
+		 * height (reconcileVirtualView re-reads the geometry), so it draws at once when it is shown again.
+		 */
+		if (!isDisposed () && !(isVisible () && getClientAreaInPixels ().width > 0)) {
+			virtualViewport.setUniformGeometry (itemCount, virtualRowExtent, 0, virtualViewport.firstVisible ());
+		}
 		return;
 	}
 	Rectangle client = getClientAreaInPixels ();
@@ -640,8 +714,9 @@ void updateVirtualLogicalAdjustment () {
 	updatingVirtualAdjustment = true;
 	OS.g_signal_handlers_block_matched (verticalAdjustment, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, VALUE_CHANGED);
 	try {
-		GTK.gtk_adjustment_configure (verticalAdjustment, value, 0, upper, virtualRowExtent,
-				Math.max (1, virtualViewport.visibleCount () - 1) * (double)virtualRowExtent, page);
+		double before = GTK.gtk_adjustment_get_value (verticalAdjustment);
+		GTK.gtk_adjustment_configure (verticalAdjustment, value, 0, upper, page * 0.1, page * 0.9, page);
+		if (GTK.gtk_adjustment_get_value (verticalAdjustment) != before) virtualScrollBarMoved = true;
 		long horizontal = GTK.gtk_scrolled_window_get_hadjustment (scrolledHandle);
 		int dirty = viewportLayers.scrollTo (usesBoundedHorizontalView () ? virtualHorizontalWindow ().origin ()
 				: horizontal != 0 ? GTK.gtk_adjustment_get_value (horizontal) : 0, value);
@@ -650,6 +725,19 @@ void updateVirtualLogicalAdjustment () {
 		OS.g_signal_handlers_unblock_matched (verticalAdjustment, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, VALUE_CHANGED);
 		updatingVirtualAdjustment = previous;
 	}
+}
+
+/*
+ * The logical adjustment is configured with the vertical bar's handler blocked (updateVirtualLogicalAdjustment), so
+ * that a re-projection does not re-enter the window replacement. A programmatic or keyboard scroll still moves the
+ * bar, which the full-model table reports with a Selection event of its vertical bar (GTK moves its adjustment): send
+ * it once the window is settled.
+ */
+void sendVirtualScrollBarSelection () {
+	if (!virtualScrollBarMoved || reconcilingVirtualView || isDisposed ()) return;
+	virtualScrollBarMoved = false;
+	ScrollBar bar = verticalBar;
+	if (bar != null && !bar.isDisposed ()) bar.gtk_value_changed (verticalAdjustment);
 }
 
 void alignVirtualViewAdjustment () {
@@ -730,19 +818,20 @@ void restoreVirtualSelection () {
 		scheduleVirtualView ();
 		return;
 	}
-	if (GTK.gtk_widget_get_realized (handle) && virtualFocusIndex >= virtualViewStart
-			&& virtualFocusIndex - virtualViewStart < virtualViewCount) {
-		/* GTK may measure the attached rows while setting its cursor. A SetData
-		 * provider can dispose the widget, so mediate that finite window before
-		 * entering GTK instead of destroying its tree from a native callback. */
+	int cursorRow = virtualCursorRow ();
+	if (pageSource == null && GTK.gtk_widget_get_realized (handle) && cursorRow >= 0) {
+		/*
+		 * GTK may ask for the cursor row while setting its cursor. A SetData provider can dispose the widget, so that
+		 * row is asked before entering GTK instead of from a native callback. The other attached rows are asked when
+		 * GTK paints them, as in the full-model table. The paint that follows a window replacement can still reach
+		 * overscan rows; a window replaced again before its next paint gets no SetData and no facade.
+		 */
 		int start = virtualViewStart, count = virtualViewCount;
 		long generation = virtualModelGeneration;
-		for (int row = 0; row < count; row++) {
-			if (!checkData (_getItem (start + row))) return;
-			if (virtualViewSnapshotChanged (generation, start, count)) {
-				scheduleVirtualView ();
-				return;
-			}
+		if (cursorRow < itemCount && !checkData (_getItem (cursorRow))) return;
+		if (virtualViewSnapshotChanged (generation, start, count)) {
+			scheduleVirtualView ();
+			return;
 		}
 	}
 	long selection = OS.g_object_ref (GTK.gtk_tree_view_get_selection (handle));
@@ -750,7 +839,7 @@ void restoreVirtualSelection () {
 	updatingVirtualAdjustment = true;
 	OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 	try {
-		long focus = virtualViewPath (virtualFocusIndex);
+		long focus = virtualViewPath (cursorRow);
 		if (focus != 0) {
 			try { GTK.gtk_tree_view_set_cursor (handle, focus, 0, false); }
 			finally { GTK.gtk_tree_path_free (focus); }
@@ -781,6 +870,34 @@ void restoreVirtualSelection () {
 	notifyVirtualAccessibleFocus ();
 }
 
+/* The row GtkTreeView's cursor marks: the logical focus row, -1 without one (GTK then has no cursor, as before). */
+int virtualCursorReference () {
+	return virtualFocusIndex;
+}
+
+/*
+ * The attached row that carries GtkTreeView's cursor (restoreVirtualSelection), or -1. Replacing the attached rows
+ * drops GTK's cursor, and a tree view without a cursor puts one on its first row when it takes focus and, in a SINGLE
+ * (browse) table, selects that row: a selection the user never made, reported as a Selection event. When the cursor
+ * reference is not attached, the cursor stays on the first fully visible attached row instead; keys that act on the
+ * cursor row first attach the reference (gtk3_key_press_event). The logical focus is unchanged.
+ */
+int virtualCursorRow () {
+	int reference = virtualCursorReference ();
+	if (reference < 0 || virtualViewCount <= 0) return -1;
+	if (reference >= virtualViewStart && reference - virtualViewStart < virtualViewCount) return reference;
+	long row = virtualViewport.firstVisible () + (virtualPixelRemainder > 0 ? 1L : 0L);
+	long last = Math.min ((long)itemCount, (long)virtualViewStart + virtualViewCount) - 1;
+	if (last < virtualViewStart) return -1;
+	return (int)Math.max (virtualViewStart, Math.min (row, last));
+}
+
+/* GtkTreeView's cursor is a stand-in: the cursor reference is a logical row that is not attached (virtualCursorRow). */
+boolean virtualCursorDetached () {
+	int reference = virtualCursorReference ();
+	return reference >= 0 && (reference < virtualViewStart || reference - virtualViewStart >= virtualViewCount);
+}
+
 void reconcileVirtualView () {
 	if (!usesBoundedVirtualView () || virtualViewport == null || reconcilingVirtualView || isDisposed ()) return;
 	if (currentItem != null || virtualCallbackDepth != 0 || updatingVirtualGeometry) {
@@ -806,6 +923,7 @@ void reconcileVirtualView () {
 		notifyVirtualAccessibleModel ();
 		notifyVirtualAccessibleFocus ();
 		notifyVirtualAccessibleStates ();
+		sendVirtualScrollBarSelection ();
 		return;
 	}
 	long selection = OS.g_object_ref (GTK.gtk_tree_view_get_selection (handle));
@@ -848,6 +966,7 @@ void reconcileVirtualView () {
 		notifyVirtualAccessibleModel ();
 		notifyVirtualAccessibleFocus ();
 		notifyVirtualAccessibleStates ();
+		sendVirtualScrollBarSelection ();
 	}
 }
 
@@ -911,7 +1030,7 @@ int firstVirtualSelectionIndex () {
 void virtualNavigate (int key, int mask) {
 	if (itemCount == 0) return;
 	int index = virtualFocusIndex >= 0 ? virtualFocusIndex : virtualViewport.firstVisible ();
-	int page = Math.max (1, virtualViewport.visibleCount () - 1);
+	int page = Math.max (1, (int)(0.9 * virtualBodyExtent / Math.max (1, virtualRowExtent)));
 	int next = switch (key) {
 		case GDK.GDK_Up, GDK.GDK_KP_Up -> Math.max (0, index - 1);
 		case GDK.GDK_Down, GDK.GDK_KP_Down -> Math.min (itemCount - 1, index + 1);
@@ -921,6 +1040,14 @@ void virtualNavigate (int key, int mask) {
 		case GDK.GDK_Page_Down, GDK.GDK_KP_Page_Down -> index + Math.min (itemCount - 1 - index, page);
 		default -> index;
 	};
+	boolean vertical = switch (key) {
+		case GDK.GDK_Up, GDK.GDK_KP_Up, GDK.GDK_Down, GDK.GDK_KP_Down -> true;
+		default -> false;
+	};
+	if (vertical && next == index && virtualFocusIndex >= 0) {
+		if (virtualCursorDetached ()) revealVirtualIndex (virtualFocusIndex, false);
+		return;
+	}
 	boolean control = (mask & GDK.GDK_CONTROL_MASK) != 0;
 	boolean shift = (mask & GDK.GDK_SHIFT_MASK) != 0 && (style & SWT.MULTI) != 0;
 	if (shift) {
@@ -973,7 +1100,17 @@ void initializeVirtualAccessible () {
 	accessible.internal_setTableHeaderRows (1);
 	accessible.internal_setSelectedRowHandler (this::virtualAccessibleSelectedRowAt);
 	accessible.internal_setFocusHandler (this::setFocus);
-	accessible.internal_setSelectionHandlers (() -> { deselectAll (); return true; }, () -> { selectAll (); return true; });
+	accessible.internal_setSelectionHandlers (() -> {
+		boolean changed = getSelectionCount () > 0;
+		deselectAll ();
+		if (changed) sendVirtualAccessibleSelection ();
+		return true;
+	}, () -> {
+		boolean changed = (style & SWT.MULTI) != 0 && getSelectionCount () < itemCount;
+		selectAll ();
+		if (changed) sendVirtualAccessibleSelection ();
+		return true;
+	});
 	accessible.addAccessibleControlListener (new AccessibleControlAdapter () {
 		@Override public void getRole (AccessibleControlEvent event) { event.detail = ACC.ROLE_TABLE; }
 		@Override public void getChildCount (AccessibleControlEvent event) {
@@ -992,7 +1129,7 @@ void initializeVirtualAccessible () {
 		@Override public void getChildAtPoint (AccessibleControlEvent event) {
 			Point point = toControl (event.x, event.y);
 			long [] path = new long [1], column = new long [1];
-			if (!GTK.gtk_tree_view_get_path_at_pos (handle, virtualNativeX (point.x), point.y - getHeaderHeight (), path, column, null, null)
+			if (!GTK.gtk_tree_view_get_path_at_pos (handle, virtualNativeX (point.x), point.y, path, column, null, null)
 					|| path [0] == 0) { event.childID = ACC.CHILDID_SELF; return; }
 			try {
 				int [] index = new int [1];
@@ -1032,13 +1169,17 @@ void initializeVirtualAccessible () {
 		}
 		@Override public void selectRow (AccessibleTableEvent event) {
 			if (event.row < 0 || event.row >= virtualAccessibleRowCount ()) return;
+			boolean changed = !isSelected (event.row) || ((style & SWT.SINGLE) != 0 && getSelectionCount () != 1);
 			select (event.row);
 			event.result = ACC.OK;
+			if (changed) sendVirtualAccessibleSelection ();
 		}
 		@Override public void deselectRow (AccessibleTableEvent event) {
 			if (event.row < 0 || event.row >= virtualAccessibleRowCount ()) return;
+			boolean changed = isSelected (event.row);
 			deselect (event.row);
 			event.result = ACC.OK;
+			if (changed) sendVirtualAccessibleSelection ();
 		}
 	});
 }
@@ -1148,7 +1289,7 @@ Accessible virtualAccessibleHeader (int visualColumn) {
 			GTK.gtk_tree_view_get_cell_area (handle, 0, nativeColumn, area);
 			if (usesBoundedHorizontalView ()) virtualLogicalCellArea (nativeColumn, area);
 			if (usesBoundedHorizontalView () && (style & SWT.MIRRORED) != 0) area.x = getClientWidth () - area.width - area.x;
-			Point point = toDisplay (area.x, 0);
+			Point point = toDisplay (area.x, -getHeaderHeight ());
 			event.x = point.x;
 			event.y = point.y;
 			event.width = column != null ? column.getWidth () : area.width;
@@ -1173,6 +1314,17 @@ Accessible virtualAccessibleCell (long row, int visualColumn) {
 	return row >= 0 && row < itemCount ? virtualAccessibleCell (getItem ((int)row), visualColumn) : null;
 }
 
+/* An assistive technology changed the selection: reported as GTK's own accessible does, through gtk_changed. */
+void sendVirtualAccessibleSelection () {
+	if (isDisposed ()) return;
+	notifyVirtualAccessibleSelection ();
+	TableItem item = getFocusItem ();
+	if (item == null) return;
+	Event event = new Event ();
+	event.item = item;
+	sendSelectionEvent (SWT.Selection, event, false);
+}
+
 Accessible virtualAccessibleCell (TableItem item, int visualColumn) {
 	if (item == null || item.isDisposed () || visualColumn < 0 || visualColumn >= virtualAccessibleColumnCount ()) return null;
 	int modelColumn = virtualAccessibleModelColumn (visualColumn);
@@ -1186,12 +1338,20 @@ Accessible virtualAccessibleCell (TableItem item, int visualColumn) {
 	cell.internal_setNativeStates (() -> virtualAccessibleCheckStates (item));
 	cell.internal_setFocusHandler (() -> {
 		if (item.isDisposed ()) return false;
-		virtualFocusIndex = virtualAnchorIndex = virtualItems.indexOfIdentity (item);
-		revealVirtualIndex (virtualItems.indexOfIdentity (item), false);
+		/* GTK's own accessible puts the cursor on the cell's row, which selects that row alone (set_cursor) */
+		int index = virtualItems.indexOfIdentity (item);
+		boolean changed = index >= 0 && !(getSelectionCount () == 1 && isSelected (index));
+		if (index >= 0) {
+			virtualViewport.selection ().clear ();
+			virtualViewport.selection ().setSelected (index, true);
+		}
+		virtualFocusIndex = virtualAnchorIndex = index;
+		revealVirtualIndex (index, false);
 		if (isDisposed () || item.isDisposed ()) return false;
 		restoreVirtualSelection ();
 		boolean focused = setFocus ();
 		notifyVirtualAccessibleFocus ();
+		if (changed && !isDisposed ()) sendVirtualAccessibleSelection ();
 		return focused;
 	});
 	cell.internal_setScrollHandlers (type -> virtualAccessibleScrollTo (item, column, type),
@@ -1231,7 +1391,7 @@ Accessible virtualAccessibleCell (TableItem item, int visualColumn) {
 			if (!virtualAccessibleRowShowing (row) || !virtualAccessibleColumnShowing (column)) {
 				event.x = event.y = Integer.MIN_VALUE;
 			} else {
-				Point screen = toDisplay (bounds.x, bounds.y + getHeaderHeight ());
+				Point screen = toDisplay (bounds.x, bounds.y);
 				event.x = screen.x;
 				event.y = screen.y;
 			}
@@ -1377,7 +1537,9 @@ boolean virtualAccessibleScrollToPoint (TableItem item, TableColumn column, Acce
 	if (isDisposed () || item.isDisposed ()) return false;
 	long row = virtualItems.indexOfIdentity (item);
 	if (row < 0) return false;
-	GTK.gtk_adjustment_set_value (verticalAdjustment, row * (double)virtualRowExtent - (local.y - (double)getHeaderHeight ()));
+	/* a point relative to the table's accessible includes the header; control coordinates start below it */
+	double rowY = point.detail == ATK.ATK_XY_PARENT ? local.y - (double)getHeaderHeight () : local.y;
+	GTK.gtk_adjustment_set_value (verticalAdjustment, row * (double)virtualRowExtent - rowY);
 	if (usesBoundedHorizontalView ()) {
 		int index = virtualAccessibleItemColumn (column);
 		VirtualViewportPlanner.HorizontalWindow window = virtualHorizontalWindow ();
@@ -1605,6 +1767,12 @@ void resetVirtualNativeModel (int newCount, int start, int removed, int inserted
 		itemCount = newCount;
 		return;
 	}
+	/* the check lanes shift with the rows (itemCount is still the old count here) */
+	if (rowLanes != null) {
+		if (removed > 0) rowLanes.remove (start, removed);
+		if (inserted > 0) rowLanes.insert (start, inserted);
+		rowLanes.setLength (newCount);
+	}
 	if (usesBoundedVirtualView ()) {
 		if (removed > 0) virtualViewport.remove (start, removed);
 		if (inserted > 0) virtualViewport.insert (start, inserted);
@@ -1654,9 +1822,14 @@ static int checkStyle (int style) {
 @Override
 long cellDataProc (long tree_column, long cell, long tree_model, long iter, long data) {
 	virtualCallbackDepth++;
+	/* a SetData sent while a row is drawn is a paint request: the page source answers it without waiting */
+	VirtualPageSource source = pageSource;
+	boolean paintRequest = source != null && source.paintRequest;
+	if (source != null) source.paintRequest = true;
 	try {
 		return virtualCellDataProc (tree_column, cell, tree_model, iter, data);
 	} finally {
+		if (source != null) source.paintRequest = paintRequest;
 		virtualCallbackDepth--;
 		if (usesBoundedVirtualView () && virtualViewport != null && (virtualViewChanged
 				|| virtualViewport.paintStart () != virtualViewStart
@@ -1681,8 +1854,19 @@ long virtualCellDataProc (long tree_column, long cell, long tree_model, long ite
 	}
 	C.memmove (index, pathIndices, 4);
 	if (usesBoundedVirtualView () && tree_model == virtualViewModel) index [0] += virtualViewStart;
+	/*
+	 * The bounded native view attaches visible rows plus overscan. Only rows
+	 * intersecting the logical screen are SetData paint requests, whether or not
+	 * a VirtualPageSource is attached. GTK can draw a replaced window before
+	 * scrolling it to the logical top, so inspect the logical row, not the
+	 * freshly rebound native iter. Preserve the full-model path's behavior.
+	 */
+	boolean pageShown = usesBoundedVirtualView ()
+			? virtualRowShown (index [0])
+			: pageSource == null || pageRowShown (path);
 	GTK.gtk_tree_path_free (path);
 	if (index [0] < 0 || index [0] >= itemCount) return 0;
+	if (pageSource != null && answerPageCell (tree_column, cell, index [0], pageShown)) return 0;
 	TableItem item = _getItem (index[0]);
     if (item == null || item.isDisposed()) {
         return 0;
@@ -1715,7 +1899,7 @@ long virtualCellDataProc (long tree_column, long cell, long tree_model, long ite
     }
 
 	boolean setData = false;
-	if ((style & SWT.VIRTUAL) != 0 && !item.isCachedState ()) {
+	if ((style & SWT.VIRTUAL) != 0 && !item.isCachedState () && pageShown) {
 		lastIndexOf = index[0];
 		setData = checkData (item);
         if (!setData || isDisposed() || item.isDisposed()) {
@@ -1865,7 +2049,9 @@ boolean checkData (TableItem item) {
         return true;
     }
 	if ((style & SWT.VIRTUAL) != 0) {
-		item.pinVirtualFacade ();
+		/* A page source keeps no reference to the facade, so it stays transient. */
+		VirtualPageSource source = pageSource;
+		if (source == null) item.pinVirtualFacade ();
 		item.setCachedState (true);
 		Event event = new Event ();
 		event.item = item;
@@ -1895,9 +2081,178 @@ boolean checkData (TableItem item) {
         if (item.isDisposed()) {
             return false;
         }
+		/* A row answered with a placeholder is asked again until its block is loaded. */
+		if (source != null && source == pageSource && source.answeredPlaceholder) item.setCachedState (false);
 	}
 	return true;
 }
+
+/*
+ * VirtualPageSource hooks of a VIRTUAL table (the SetData path): paint answers rows without a facade
+ * from the source's block store, facades stay transient and are released outside the source's window,
+ * and a block that arrives re-asks its rows.
+ */
+VirtualPageHost pageSourceHost () {
+	return new VirtualPageHost () {
+		@Override
+		public void pageSourceAttached (VirtualPageSource source) {
+			pageSource = source;
+		}
+
+		@Override
+		public void pageSourceRefresh (Item parent, int start, int end) {
+			refreshPageRows (start, end);
+		}
+
+		@Override
+		public int pageSourceRelease (int keepStart, int keepEnd) {
+			return releasePageFacades (keepStart, keepEnd);
+		}
+
+		@Override
+		public void pageSourceChildrenLoading (Item parent, boolean loading) {
+		}
+
+		@Override
+		public void pageSourceSettled () {
+			if (pageWidest > 0 && !isDisposed ()) {
+				applyPageScrollWidth (pageWidest);
+				pageWidest = 0;
+			}
+		}
+	};
+}
+
+/** Paint callbacks that would hand an item to application code need a facade. */
+boolean pagePaintNeedsFacade () {
+	return hooks (SWT.MeasureItem) || hooks (SWT.EraseItem) || hooks (SWT.PaintItem);
+}
+
+/*
+ * Answers a cell of a row without a facade from the page source (text) with the default attributes
+ * of a row, as the facade would: the check bits from the parent's lanes (rowLanes), no image, default
+ * colours and font. Returns false when a facade exists or is needed, so the classic path runs.
+ */
+boolean answerPageCell (long tree_column, long cell, int index, boolean shown) {
+	if (!usesVirtualNativeModel () || virtualItems == null || virtualItems.get (index) != null || pagePaintNeedsFacade ()) return false;
+	pagePaintAnswers++;
+	if (GTK.GTK_IS_CELL_RENDERER_TOGGLE (cell)) {
+		boolean checked = virtualRowBit (index, LANE_CHECKED);
+		OS.g_object_set (cell, OS.active, checked, 0);
+		OS.g_object_set (cell, OS.inconsistent, checked && virtualRowBit (index, LANE_GRAYED), 0);
+		return true;
+	}
+	OS.g_object_set (cell, OS.cell_background_rgba, (GdkRGBA) null, 0);
+	if (GTK.GTK_IS_CELL_RENDERER_PIXBUF (cell)) {
+		OS.g_object_set (cell, OS.pixbuf, 0L, 0);
+		return true;
+	}
+	if (GTK.GTK_IS_CELL_RENDERER_TEXT (cell)) {
+		GTK.gtk_cell_renderer_set_fixed_size (cell, -1, -1);
+		int column = 0;
+		for (int i = 0; i < columnCount; i++) {
+			if (columns [i] != null && columns [i].handle == tree_column) {
+				column = i;
+				break;
+			}
+		}
+		/* a row on screen asks for its block (paintText); a measured row reads what is loaded (rowText) */
+		String string = shown ? pageSource.paintText (index, column) : pageSource.rowText (index, column);
+		OS.g_object_set (cell, OS.text, Converter.wcsToMbcs (string == null ? pageSource.placeholder () : string, true), 0);
+		OS.g_object_set (cell, OS.foreground_rgba, (GdkRGBA) null, 0);
+		OS.g_object_set (cell, OS.font_desc, 0L, 0);
+	}
+	return true;
+}
+
+/* A logical row of the bounded view is on screen (pageRowShown). */
+boolean virtualRowShown (int index) {
+	return !pageMeasuring && virtualViewport != null && GTK.gtk_widget_get_mapped (handle) && virtualAccessibleRowShowing (index);
+}
+
+/*
+ * Whether the row of a view path is on screen: the table is mapped, the cell data call is not getItemHeight's
+ * measurement, and the row's background area meets the visible rows (bin window coordinates).
+ */
+boolean pageRowShown (long path) {
+	if (pageMeasuring || !GTK.gtk_widget_get_mapped (handle)) return false;
+	GdkRectangle row = new GdkRectangle (), visible = new GdkRectangle ();
+	GTK.gtk_tree_view_get_background_area (handle, path, 0, row);
+	GTK.gtk_tree_view_get_visible_rect (handle, visible);
+	return row.y + row.height > 0 && row.y < visible.height;
+}
+
+/*
+ * A block arrived: its rows are asked again (facades) and drawn again (rows without a facade). In a table
+ * without columns, column 0 is fixed width and grows only through setScrollWidth, which the rows drawn
+ * without a facade never reach: their loaded widths are measured here, as calculateWidth measures a row,
+ * and the widest is applied once the source's queue drains (pageSourceSettled). With MeasureItem,
+ * EraseItem or PaintItem hooked every row is drawn through a facade, whose paint widens the column
+ * (setScrollWidth); measuring here would create, and MeasureItem pin, a facade for every arrived row.
+ */
+void refreshPageRows (int start, int end) {
+	if (virtualItems == null || isDisposed ()) return;
+	end = Math.min (end, itemCount - 1);
+	if (start < 0 || start > end) return;
+	if (columnCount == 0 && currentItem == null && usesVirtualNativeModel () && !pagePaintNeedsFacade ()) {
+		long column = GTK.gtk_tree_view_get_column (handle, 0);
+		long iter = column == 0 ? 0 : OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+		if (iter != 0) {
+			boolean measuring = pageMeasuring;
+			pageMeasuring = true;
+			try {
+				for (int i = start; i <= end; i++) {
+					if (pageSource.rowText (i, 0) == null) continue;
+					if (!GTK.gtk_tree_model_iter_nth_child (modelHandle, iter, 0, i)) break;
+					pageWidest = Math.max (pageWidest, calculateWidth (column, iter));
+				}
+			} finally {
+				pageMeasuring = measuring;
+				OS.g_free (iter);
+			}
+		}
+	}
+	// The owner already stores materialized indices in sorted primitive lanes.
+	// Invalidate only resident facades in the refreshed logical interval;
+	// walking every unmaterialized index would defeat the bounded viewport.
+	virtualItems.forEachIndexedRange (start, end + 1, (index, item) -> {
+		if (item != currentItem && !item.isDisposed ()) item.setCachedState (false);
+	});
+	if (currentItem == null) GTK.gtk_widget_queue_draw (handle);
+}
+
+/* Same arithmetic as setScrollWidth (long, TableItem) for a measured row width; maxWidth also feeds computeSize. */
+void applyPageScrollWidth (int width) {
+	if (columnCount != 0) return;
+	long column = GTK.gtk_tree_view_get_column (handle, 0);
+	if (column == 0) return;
+	if (usesBoundedHorizontalView ()) {
+		if (maxWidth < width) { maxWidth = width; virtualColumnsChanged (); }
+		return;
+	}
+	if (maxWidth < width) maxWidth = width;
+	if (GTK.gtk_tree_view_column_get_fixed_width (column) < width) {
+		GTK.gtk_tree_view_column_set_fixed_width (column, width);
+	}
+}
+
+/*
+ * Releases the transient facades outside [keepStart, keepEnd). A facade is kept when its state is
+ * not reproducible from the source: pinned by the API or dirty. The check bits of the native model
+ * live in the parent's lanes (rowLanes) and survive the release; without the native model (GTK4) they
+ * live in the facade's storage entry, so a checked or grayed facade is kept there.
+ */
+int releasePageFacades (int keepStart, int keepEnd) {
+	if (virtualItems == null || pageSource == null || currentItem != null || isDisposed ()) return 0;
+	long keep = VirtualItemState.PINNED | VirtualItemState.DIRTY;
+	if (!usesVirtualNativeModel ()) keep |= VirtualItemState.CHECKED | VirtualItemState.GRAYED;
+	return virtualItems.releaseOutside (keepStart, keepEnd, keep, RELEASE_FACADE);
+}
+
+/* Shared, allocation-free release action for transient facades. */
+static final java.util.function.Consumer<TableItem> RELEASE_FACADE = item -> {
+	if (!item.isDisposed ()) item.release (false);
+};
 
 @Override
 protected void checkSubclass () {
@@ -1992,6 +2347,8 @@ public void clear (int index) {
 	TableItem item = _getItem (index, false);
     if (item != null) {
         item.clear();
+    } else {
+        clearRowLanes (index, index);
     }
 }
 /**
@@ -2028,11 +2385,10 @@ public void clear (int start, int end) {
 	if (start == 0 && end == itemCount - 1) {
 		clearAll();
 	} else if ((style & SWT.VIRTUAL) != 0) {
-		virtualItems.forEachIndexed ((index, item) -> {
-            if (start <= index && index <= end) {
-                item.clear();
-            }
-		});
+		// The sparse DOOP lane is ordered. Inspect only live facades in the
+		// requested range, not every materialized row outside it.
+		virtualItems.forEachIndexedRange (start, end + 1, (index, item) -> item.clear ());
+		clearRowLanes (start, end);
 	} else {
 		for (int i=start; i<=end; i++) {
 			TableItem item = items [i];
@@ -2081,6 +2437,8 @@ public void clear (int [] indices) {
 		TableItem item = _getItem (indices [i], false);
         if (item != null) {
             item.clear();
+        } else {
+            clearRowLanes (indices [i], indices [i]);
         }
 	}
 }
@@ -2108,6 +2466,7 @@ public void clearAll () {
             item.clear();
         }
 	}
+	clearRowLanes (0, itemCount - 1);
 }
 
 @Override
@@ -2278,12 +2637,7 @@ void createColumn (TableColumn column, int index) {
 		column.handle = columnHandle;
 		column.modelIndex = modelIndex;
 	}
-	if (!searchEnabled ()) {
-		GTK.gtk_tree_view_set_search_column (handle, -1);
-	} else {
-		int firstColumn = columnCount == 0 ? FIRST_COLUMN : columns [0].modelIndex;
-		GTK.gtk_tree_view_set_search_column (handle, firstColumn + CELL_TEXT);
-	}
+	updateSearchColumn ();
 }
 
 @Override
@@ -2508,6 +2862,11 @@ void createItem (TableColumn column, int index) {
 }
 
 void createItem (TableItem item, int index) {
+	createTableItem (item, index);
+	m3StructureChanged ();
+}
+
+void createTableItem (TableItem item, int index) {
     if (!(0 <= index && index <= itemCount)) {
         error(SWT.ERROR_INVALID_RANGE);
     }
@@ -2934,15 +3293,15 @@ void destroyItem (TableColumn column) {
 			createRenderers (checkColumn.handle, checkColumn.modelIndex, true, checkColumn.style);
 		}
 	}
-	if (!searchEnabled ()) {
-		GTK.gtk_tree_view_set_search_column (handle, -1);
-	} else {
-		int firstColumn = columnCount == 0 ? FIRST_COLUMN : columns [0].modelIndex;
-		GTK.gtk_tree_view_set_search_column (handle, firstColumn + CELL_TEXT);
-	}
+	updateSearchColumn ();
 }
 
 void destroyItem (TableItem item) {
+	destroyTableItem (item);
+	m3StructureChanged ();
+}
+
+void destroyTableItem (TableItem item) {
 	int index;
 	if ((style & SWT.VIRTUAL) != 0) {
 		index = virtualItems.indexOfIdentity (item);
@@ -3483,6 +3842,12 @@ public TableItem getItem (Point point) {
 	if (getHeaderVisible() && GTK.GTK4) {
 		y -= getHeaderHeight();
 	}
+    if (usesBoundedVirtualView () && !usesBoundedHorizontalView ()) {
+		int index = virtualIndexAt (point.x, y);
+		TableItem item = index >= 0 ? _getItem (index) : null;
+		if (item != null) item.pinVirtualFacade ();
+		return item;
+    }
     if (usesBoundedHorizontalView () && (point.x < 0 || point.x >= getClientWidth () || y < 0 || y >= virtualBodyExtent)) return null;
     if (!GTK.gtk_tree_view_get_path_at_pos(handle, virtualNativeX (point.x), y, path, null, null, null)) {
         return null;
@@ -3505,6 +3870,23 @@ public TableItem getItem (Point point) {
 	}
 	GTK.gtk_tree_path_free (path [0]);
 	return item;
+}
+
+/*
+ * The logical row under a point of the bounded view, from its logical geometry (uniform rows in fixed-height mode):
+ * the attached rows may just have been replaced (setTopIndex) and not yet laid out by GTK. As
+ * gtk_tree_view_get_path_at_pos, it is -1 left of or above the rows, right of the horizontal extent and below the
+ * last row.
+ */
+int virtualIndexAt (int x, int y) {
+	if (x < 0 || y < 0 || itemCount == 0 || !GTK.gtk_widget_get_realized (handle)) return -1;
+	/* the tree view's horizontal adjustment: the scrolled window's (no bounded horizontal view here) */
+	long horizontal = GTK.gtk_scrolled_window_get_hadjustment (scrolledHandle);
+	if (horizontal != 0 && x > GTK.gtk_adjustment_get_upper (horizontal)) return -1;
+	if (virtualRowExtent <= 1) updateVirtualViewportGeometry ();
+	if (isDisposed ()) return -1;
+	long row = virtualViewport.firstVisible () + (long)Math.floor ((y + virtualPixelRemainder) / Math.max (1, virtualRowExtent));
+	return row < itemCount ? (int)row : -1;
 }
 
 /* Translate a native hit while GTK is still applying a programmatic virtual scroll.
@@ -3564,6 +3946,11 @@ private int nativeTopIndex () {
 public int getItemCount () {
 	checkWidget ();
 	return itemCount;
+}
+
+/* M3 seam after a structural change: the emptiness crossing */
+void m3StructureChanged () {
+	Emptiness.changed (this);
 }
 
 /* Residency seam: no residency lanes on this platform; every row is resident, facades unknown */
@@ -3672,7 +4059,13 @@ public int getItemHeight () {
 		int columnCount = Math.max(1, this.columnCount);
 		for (int i = 0; i < columnCount; i++) {
 			long column = GTK.gtk_tree_view_get_column(handle, i);
-			GTK.gtk_tree_view_column_cell_set_cell_data(column, modelHandle, iter, false, false);
+			boolean measuring = pageMeasuring;
+			pageMeasuring = true;
+			try {
+				GTK.gtk_tree_view_column_cell_set_cell_data(column, modelHandle, iter, false, false);
+			} finally {
+				pageMeasuring = measuring;
+			}
 			int[] h = new int[1];
 			if (GTK.GTK4) {
 				GTK4.gtk_tree_view_column_cell_get_size(column, null, null, null, h);
@@ -3748,22 +4141,7 @@ public boolean getLinesVisible() {
 }
 
 long getPixbufRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-    if (list == 0) {
-        return 0;
-    }
-	long originalList = list;
-	long pixbufRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_PIXBUF (renderer)) {
-			pixbufRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return pixbufRenderer;
+	return CellRenderers.getPixbufRenderer (column);
 }
 
 /**
@@ -4015,22 +4393,7 @@ public int getSortDirection () {
 }
 
 long getTextRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-    if (list == 0) {
-        return 0;
-    }
-	long originalList = list;
-	long textRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_TEXT (renderer)) {
-			textRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return textRenderer;
+	return CellRenderers.getTextRenderer (column);
 }
 
 /**
@@ -4283,13 +4646,33 @@ long gtk3_key_press_event (long widget, long event) {
 					GDK.GDK_Page_Up, GDK.GDK_KP_Page_Up, GDK.GDK_Page_Down, GDK.GDK_KP_Page_Down -> true;
 			default -> false;
 		};
-		boolean selectAll = (mask & GDK.GDK_CONTROL_MASK) != 0 && (key [0] == 'a' || key [0] == 'A');
+		boolean control = (mask & GDK.GDK_CONTROL_MASK) != 0 && (style & SWT.MULTI) != 0;
+		boolean unselectAll = control && ((mask & GDK.GDK_SHIFT_MASK) != 0 && (key [0] == 'a' || key [0] == 'A') || key [0] == '\\');
+		boolean selectAll = unselectAll || control && (key [0] == 'a' || key [0] == 'A' || key [0] == '/');
+		boolean cursorRowKey = switch (key [0]) {
+			/* Space of a CHECK table toggles the selected rows below and never reaches GTK; KP_Space does */
+			case GDK.GDK_space -> (style & SWT.CHECK) == 0;
+			case GDK.GDK_KP_Space, GDK.GDK_Return, GDK.GDK_ISO_Enter, GDK.GDK_KP_Enter -> true;
+			default -> false;
+		};
+		if (cursorRowKey && virtualCursorDetached ()) {
+			/* the focus row is not attached. As below, Enter sends the DefaultSelection before the key event */
+			if (key [0] == GDK.GDK_Return && (mask & (GDK.GDK_SUPER_MASK | GDK.GDK_META_MASK | GDK.GDK_HYPER_MASK | GDK.GDK_MOD1_MASK)) == 0) {
+				sendTreeDefaultSelection ();
+				if (isDisposed ()) return 1;
+			}
+			long result = super.gtk3_key_press_event (widget, event);
+			if (result != 0 || isDisposed ()) return result;
+			/* GtkTreeView selects, toggles or activates its cursor row: attach the reference, so that it is the cursor row */
+			revealVirtualIndex (virtualCursorReference (), false);
+			return isDisposed () ? 1 : 0;
+		}
 		if (navigation || selectAll) {
 			long result = super.gtk3_key_press_event (widget, event);
 			if (result != 0 || isDisposed ()) return result;
 			if (navigation) virtualNavigate (key [0], mask);
 			else {
-				if ((mask & GDK.GDK_SHIFT_MASK) != 0) deselectAll (); else selectAll ();
+				if (unselectAll) deselectAll (); else selectAll ();
 				TableItem item = getFocusItem ();
 				if (item != null) { Event selected = new Event (); selected.item = item; sendSelectionEvent (SWT.Selection, selected, false); }
 			}
@@ -4764,7 +5147,7 @@ public int indexOf (TableItem item) {
  */
 public boolean isSelected (int index) {
 	checkWidget();
-	if (usesBoundedVirtualView ()) return virtualViewport.selection ().isSelected (index);
+	if (usesBoundedVirtualView ()) return index >= 0 && index < itemCount && virtualViewport.selection ().isSelected (index);
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	byte [] buffer = Converter.wcsToMbcs (Integer.toString (index), true);
 	long path = GTK.gtk_tree_path_new_from_string (buffer);
@@ -4899,12 +5282,14 @@ void releaseChildren (boolean destroy) {
 void releaseWidget () {
 	releaseVirtualAccessibleChildren ();
 	disconnectVirtualAdjustments ();
-	if (virtualViewModel != 0) OS.g_object_unref (virtualViewModel);
 	if (virtualHorizontalAdjustment != 0) OS.g_object_unref (virtualHorizontalAdjustment);
 	virtualHorizontalAdjustment = horizontalAdjustment = 0;
 	if (virtualViewAdjustment != 0) OS.g_object_unref (virtualViewAdjustment);
-	virtualViewModel = virtualViewAdjustment = verticalAdjustment = 0;
+	virtualViewAdjustment = verticalAdjustment = 0;
+	/* deregister (super.releaseWidget) removes the window model from the display's widget table: release it after */
 	super.releaseWidget ();
+	if (virtualViewModel != 0) OS.g_object_unref (virtualViewModel);
+	virtualViewModel = 0;
     if (modelHandle != 0) {
         OS.g_object_unref(modelHandle);
     }
@@ -4939,6 +5324,11 @@ void releaseWidget () {
  * </ul>
  */
 public void remove (int index) {
+	removeIndex (index);
+	m3StructureChanged ();
+}
+
+void removeIndex (int index) {
 	checkWidget();
     if (!(0 <= index && index < itemCount)) {
         error(SWT.ERROR_ITEM_NOT_REMOVED);
@@ -4999,6 +5389,11 @@ public void remove (int index) {
  * </ul>
  */
 public void remove (int start, int end) {
+	removeSpan (start, end);
+	m3StructureChanged ();
+}
+
+void removeSpan (int start, int end) {
 	checkWidget();
     if (start > end) {
         return;
@@ -5064,6 +5459,11 @@ public void remove (int start, int end) {
  * </ul>
  */
 public void remove (int [] indices) {
+	removeIndices (indices);
+	m3StructureChanged ();
+}
+
+void removeIndices (int [] indices) {
 	checkWidget();
     if (indices == null) {
         error(SWT.ERROR_NULL_ARGUMENT);
@@ -5144,6 +5544,11 @@ public void remove (int [] indices) {
  * </ul>
  */
 public void removeAll () {
+	removeAllItems ();
+	m3StructureChanged ();
+}
+
+void removeAllItems () {
 	checkWidget();
 	checkSetDataInProcessBeforeRemoval(0, itemCount);
 	if (usesVirtualNativeModel ()) {
@@ -5188,9 +5593,7 @@ public void removeAll () {
     }
 	OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 	resetCustomDraw ();
-    if (!searchEnabled()) {
-        GTK.gtk_tree_view_set_search_column(handle, -1);
-    }
+	updateSearchColumn ();
 }
 
 /**
@@ -5789,11 +6192,18 @@ void reskinChildren (int flags) {
 
 
 boolean searchEnabled () {
-    /* Disable searching when using VIRTUAL or NO_SEARCH */
-    if ((style & SWT.VIRTUAL) != 0 || (style & SWT.NO_SEARCH) != 0) {
-        return false;
-    }
-	return true;
+	/* Disable searching when using VIRTUAL or NO_SEARCH */
+	return (style & (SWT.VIRTUAL | SWT.NO_SEARCH)) == 0;
+}
+
+private void updateSearchColumn () {
+	if (!searchEnabled ()) {
+		GTK.gtk_tree_view_set_search_column (handle, -1);
+	} else {
+		/* Set the search column whenever the model changes */
+		int firstColumn = columnCount == 0 ? FIRST_COLUMN : columns [0].modelIndex;
+		GTK.gtk_tree_view_set_search_column (handle, firstColumn + CELL_TEXT);
+	}
 }
 
 /**
@@ -5813,6 +6223,7 @@ public void select (int index) {
 	if (usesBoundedVirtualView ()) {
 		if (index >= 0 && index < itemCount) {
 			if ((style & SWT.SINGLE) != 0) virtualViewport.selection ().clear ();
+			else if (!virtualViewport.selection ().isSelected (index)) virtualAnchorIndex = index;
 			virtualViewport.selection ().setSelected (index, true);
 			restoreVirtualSelection ();
 		}
@@ -5944,6 +6355,7 @@ public void select (int [] indices) {
 		for (int index : indices) {
 			if (index < 0 || index >= itemCount) continue;
 			if ((style & SWT.SINGLE) != 0) virtualViewport.selection ().clear ();
+			else if (!virtualViewport.selection ().isSelected (index)) virtualAnchorIndex = index;
 			virtualViewport.selection ().setSelected (index, true);
 		}
 		restoreVirtualSelection ();
@@ -6326,6 +6738,16 @@ public void setHeaderVisible (boolean show) {
  * @since 3.0
  */
 public void setItemCount (int count) {
+	/* the stock path creates items through createItem: one announcement, at the end, with the final count */
+	Emptiness.hold (this);
+	try {
+		setCount (count);
+	} finally {
+		Emptiness.release (this);
+	}
+}
+
+void setCount (int count) {
 	checkWidget ();
 	count = Math.max (0, count);
     if (count == itemCount) {
@@ -6767,6 +7189,7 @@ public void setTopIndex (int index) {
 	checkWidget();
 	if (usesBoundedVirtualView ()) {
 		if (index >= 0 && index < itemCount) revealVirtualIndex (index, true);
+		if (pageSource != null) pageSource.windowChanged ();
 		return;
 	}
     if (!(0 <= index && index < itemCount)) {
@@ -6793,10 +7216,32 @@ public void setTopIndex (int index) {
 	}
 	long path = GTK.gtk_tree_model_get_path (modelHandle, itemHandle);
 	GTK.gtk_tree_view_scroll_to_cell (handle, path, 0, true, 0f, 0f);
+	if (usesVirtualNativeModel ()) scrollToRowNow (path);
 	GTK.gtk_tree_path_free (path);
     if (iter != 0) {
         OS.g_free(iter);
     }
+	/* GTK scrolls on its next frame: the page source plans the new window now, not at that paint */
+	if (pageSource != null) pageSource.windowChanged ();
+}
+
+/*
+ * gtk_tree_view_scroll_to_cell animates its scroll on the frame clock, and an allocation during the animation
+ * (Control.forceResize from getClientArea, print, a page source's frame) ends it where it is: the rows on screen stay
+ * a few pixels below the old top row while getTopIndex answers the new one. The rows of a VIRTUAL table in the native
+ * model have one fixed height, so once the table is on screen and the row's geometry is known, the vertical adjustment
+ * moves to the row at once. A row without geometry yet (rows not measured since the model was set) is left to GTK,
+ * which scrolls to it, without animation, when it validates the rows.
+ */
+void scrollToRowNow (long path) {
+	if (!GTK.gtk_widget_get_mapped (handle)) return;
+	long vAdjustment = GTK.gtk_scrollable_get_vadjustment (handle);
+	if (vAdjustment == 0) return;
+	GdkRectangle row = new GdkRectangle ();
+	GTK.gtk_tree_view_get_background_area (handle, path, 0, row);
+	if (row.height <= 0) return;
+	/* the background area is in bin window coordinates: relative to the current scroll position */
+	GTK.gtk_adjustment_set_value (vAdjustment, GTK.gtk_adjustment_get_value (vAdjustment) + row.y);
 }
 
 /**
@@ -7053,8 +7498,10 @@ Point resizeCalculationsGTK3 (long widget, int width, int height) {
  */
 void checkSetDataInProcessBeforeRemoval(int start, int end) {
 	if ((style & SWT.VIRTUAL) != 0) {
-		virtualItems.forEachIndexed ((index, item) -> {
-			if (start <= index && index < end && item.settingData) {
+		// Fail at the same first in-range SetData owner, but begin at its
+		// binary-search location rather than scanning the entire facade directory.
+		virtualItems.forEachIndexedRange (start, end, (index, item) -> {
+			if (item.settingData) {
 				String message = "Cannot remove a table item while its data is being set. "
 						+ "At item " + index + " in range [" + start + ", " + end + ").";
 				throw new SWTException(message);

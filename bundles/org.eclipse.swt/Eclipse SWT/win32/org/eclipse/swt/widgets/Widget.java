@@ -2644,6 +2644,24 @@ LRESULT wmPaint (long hwnd, long wParam, long lParam) {
 	return new LRESULT (result);
 }
 
+/**
+ * Clip out the client rectangle before any custom/native non-client overlay.
+ * Return true only if GDI admits a nonempty drawable frame clip. Refuse
+ * invalid geometry, GDI ERROR and NULLREGION. Screen painters release
+ * their window DC; print painters
+ * must restore their caller-owned DC separately.
+ */
+static boolean excludeNativeFrameClientArea (long dc, int width, int height,
+		int insetX, int insetY) {
+	if (dc == 0 || insetX <= 0 || insetY <= 0
+			|| width <= 2L * insetX || height <= 2L * insetY) return false;
+	/* ERROR (0) leaves clipping unsafe; NULLREGION (1) has no
+	 * drawable pixels. Skip the native overlay in both cases. */
+	int complexity = OS.ExcludeClipRect (dc, insetX, insetY,
+			width - insetX, height - insetY);
+	return complexity > OS.NULLREGION;
+}
+
 LRESULT wmPrint (long hwnd, long wParam, long lParam) {
 	/*
 	* Bug in Windows.  When WM_PRINT is used to print the contents
@@ -2654,19 +2672,53 @@ LRESULT wmPrint (long hwnd, long wParam, long lParam) {
 	if ((lParam & OS.PRF_NONCLIENT) != 0) {
 		int bits = OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE);
 		if ((bits & OS.WS_EX_CLIENTEDGE) != 0) {
-			long code = callWindowProc (hwnd, OS.WM_PRINT, wParam, lParam);
-			RECT rect = new RECT ();
-			OS.GetWindowRect (hwnd, rect);
-			rect.right -= rect.left;
-			rect.bottom -= rect.top;
-			rect.left = rect.top = 0;
-			int border = getSystemMetrics (OS.SM_CXEDGE);
-			OS.ExcludeClipRect (wParam, border, border, rect.right - border, rect.bottom - border);
-			OS.DrawThemeBackground(display.hEditTheme(nativeZoom), wParam, OS.EP_EDITTEXT, OS.ETS_NORMAL, rect, null);
-			return new LRESULT (code);
+			/* The native procedure honors PRF_CHECKVISIBLE; the SWT theme
+			 * border painted below otherwise leaks into a hidden HWND's
+			 * caller-provided printing HDC. */
+			if ((lParam & OS.PRF_CHECKVISIBLE) != 0 && !OS.IsWindowVisible (hwnd)) {
+				return LRESULT.ZERO;
+			}
+			return printThemedNonclientFrame (hwnd, wParam, lParam);
 		}
 	}
 	return null;
+}
+
+/**
+ * Prints the existing themed Win32 non-client edge and restores the caller's
+ * HDC state. The native window procedure runs first, as before. The theme
+ * overlay is skipped if SaveDC fails or native frame geometry is unavailable.
+ * SWT's theme overlay runs only after a successful SaveDC and the paired
+ * RestoreDC; the native window procedure still receives the original HDC.
+ */
+private LRESULT printThemedNonclientFrame (long hwnd, long hDC, long flags) {
+	int savedDC = OS.SaveDC (hDC);
+	try {
+		long code = callWindowProc (hwnd, OS.WM_PRINT, hDC, flags);
+		/* The native WM_PRINT proc may reenter SWT and dispose this Widget.
+		 * The caller's saved HDC must still be restored in finally. */
+		if (savedDC != 0 && !isDisposed ()) {
+			RECT rect = new RECT ();
+			if (OS.GetWindowRect (hwnd, rect)) {
+				int width = rect.right - rect.left;
+				int height = rect.bottom - rect.top;
+				if (width > 0 && height > 0) {
+					rect.left = rect.top = 0;
+					rect.right = width;
+					rect.bottom = height;
+					int insetX = getSystemMetrics (OS.SM_CXEDGE);
+					int insetY = getSystemMetrics (OS.SM_CYEDGE);
+					if (excludeNativeFrameClientArea (hDC, width, height, insetX, insetY)) {
+						OS.DrawThemeBackground (display.hEditTheme (nativeZoom), hDC,
+							OS.EP_EDITTEXT, OS.ETS_NORMAL, rect, null);
+					}
+				}
+			}
+		}
+		return new LRESULT (code);
+	} finally {
+		if (savedDC != 0) OS.RestoreDC (hDC, savedDC);
+	}
 }
 
 LRESULT wmRButtonDblClk (long hwnd, long wParam, long lParam) {

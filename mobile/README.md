@@ -245,8 +245,8 @@ Run on Windows with NDK r30 for `x86_64` and `arm64-v8a`, both passed:
 - arm64-v8a: 16,180,768 bytes.
 Each build gave the same bytes as an earlier build.
 
-The x86_64 library has run on the API 35 emulator: ART loaded it and M3Canvas drew through it (com.synexia
-`docs/M3-SCALE/runs/20261117-maya-android/`). The mobile Display does not draw through maya yet.
+The x86_64 library has run on the API 35 emulator: ART loaded it and M3Canvas drew through it (the run record is
+maintained outside this repository). The mobile Display does not draw through maya yet.
 
 ## Implemented integration path and remaining scope
 

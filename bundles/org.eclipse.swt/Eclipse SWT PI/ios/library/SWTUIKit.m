@@ -296,29 +296,82 @@ static jint swtKeyState(jint type, jint code, UIKeyModifierFlags modifiers) {
 	return state;
 }
 
-static CGFloat swtBorderWidth(jint style) { return (style & SWT(BORDER)) != 0 ? 1 : 0; }
+static CGFloat swtBorderWidth(jint style, jint relief) {
+	if (relief == SWT(DEFAULT)) return (style & SWT(BORDER)) != 0 ? 1 : 0;
+	if (relief == SWT(SHADOW_NONE)) return 0;
+	return 2;
+}
 
-static CGRect swtClientBounds(CGRect bounds, jint style) {
-	CGFloat border = swtBorderWidth(style);
+static CGRect swtClientBounds(CGRect bounds, jint style, jint relief) {
+	CGFloat border = swtBorderWidth(style, relief);
 	return CGRectMake(bounds.origin.x + border, bounds.origin.y + border,
 		MAX(0, bounds.size.width - border * 2), MAX(0, bounds.size.height - border * 2));
 }
 
-static CGPoint swtClientPoint(CGPoint point, jint style) {
-	CGFloat border = swtBorderWidth(style);
+static CGPoint swtClientPoint(CGPoint point, jint style, jint relief) {
+	CGFloat border = swtBorderWidth(style, relief);
 	return CGPointMake(point.x - border, point.y - border);
 }
 
-static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint borderStyle) {
-	CGFloat border = swtBorderWidth(style), width = bounds.size.width, height = bounds.size.height;
+/* Native CoreGraphics two-tone edge, no extra UIView or CALayer. */
+static void swtBorderRing(CGContextRef gc, CGFloat width, CGFloat height, CGFloat inset,
+		CGColorRef topLeft, CGColorRef bottomRight) {
+	CGFloat left = inset, top = inset;
+	CGFloat right = width - inset, bottom = height - inset;
+	if (right <= left || bottom <= top) return;
+	CGFloat edgeX = MIN(1, right - left), edgeY = MIN(1, bottom - top);
+	CGContextSetFillColorWithColor(gc, topLeft);
+	CGContextFillRect(gc, CGRectMake(left, top, right - left, edgeY));
+	CGContextFillRect(gc, CGRectMake(left, top + edgeY, edgeX, MAX(0, bottom - top - edgeY)));
+	CGContextSetFillColorWithColor(gc, bottomRight);
+	CGContextFillRect(gc, CGRectMake(left + edgeX, bottom - edgeY,
+			MAX(0, right - left - edgeX), edgeY));
+	CGContextFillRect(gc, CGRectMake(right - edgeX, top + edgeY,
+			edgeX, MAX(0, bottom - top - edgeY)));
+}
+
+static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint relief) {
+	CGFloat border = swtBorderWidth(style, relief), width = bounds.size.width, height = bounds.size.height;
+	if (border == 0 || width <= 0 || height <= 0) return;
+	CGContextSaveGState(context);
+	CGContextTranslateCTM(context, bounds.origin.x, bounds.origin.y);
+	CGContextSetShouldAntialias(context, NO);
+	if (relief == SWT(DEFAULT)) {
+		/* Preserve original SWT.BORDER grey line, unchanged. */
+		CGFloat top = MIN(border, height), bottom = MAX(top, height - border);
+		CGFloat left = MIN(border, width), right = MAX(left, width - border);
+		CGContextSetRGBFillColor(context, 128 / 255.0, 128 / 255.0, 128 / 255.0, 1);
+		CGContextFillRect(context, CGRectMake(0, 0, width, top));
+		CGContextFillRect(context, CGRectMake(0, bottom, width, height - bottom));
+		CGContextFillRect(context, CGRectMake(0, top, left, bottom - top));
+		CGContextFillRect(context, CGRectMake(right, top, width - right, bottom - top));
+	} else {
+		UIColor *highlight = [UIColor secondarySystemBackgroundColor];
+		UIColor *shadow = [UIColor tertiaryLabelColor];
+		BOOL raised = relief == SWT(SHADOW_OUT) || relief == SWT(SHADOW_ETCHED_OUT);
+		BOOL etched = relief == SWT(SHADOW_ETCHED_IN) || relief == SWT(SHADOW_ETCHED_OUT);
+		CGColorRef topLeft = raised ? highlight.CGColor : shadow.CGColor;
+		CGColorRef bottomRight = raised ? shadow.CGColor : highlight.CGColor;
+		swtBorderRing(context, width, height, 0, topLeft, bottomRight);
+		swtBorderRing(context, width, height, 1, etched ? bottomRight : topLeft,
+				etched ? topLeft : bottomRight);
+	}
+	CGContextRestoreGState(context);
+}
+
+/* Control.setBorderBevel: inset/outset bands over the whole existing border,
+ * drawn after swtDrawBorder; never changes the border width or client. */
+static void swtDrawBorderBevel(CGContextRef context, CGRect bounds, jint style, jint relief, jint bevel) {
+	if (bevel == SWT(DEFAULT)) return;
+	CGFloat border = swtBorderWidth(style, relief), width = bounds.size.width, height = bounds.size.height;
 	if (border == 0 || width <= 0 || height <= 0) return;
 	CGFloat top = MIN(border, height), bottom = MAX(top, height - border);
 	CGFloat left = MIN(border, width), right = MAX(left, width - border);
 	CGContextSaveGState(context);
 	CGContextTranslateCTM(context, bounds.origin.x, bounds.origin.y);
 	CGContextSetShouldAntialias(context, NO);
-	CGFloat leading = borderStyle == SWT(SHADOW_OUT) ? 1 : 128 / 255.0;
-	CGFloat trailing = borderStyle == SWT(SHADOW_IN) ? 1 : 128 / 255.0;
+	CGFloat leading = bevel == SWT(SHADOW_OUT) ? 1 : 128 / 255.0;
+	CGFloat trailing = bevel == SWT(SHADOW_IN) ? 1 : 128 / 255.0;
 	CGContextSetRGBFillColor(context, leading, leading, leading, 1);
 	CGContextFillRect(context, CGRectMake(0, 0, width, top));
 	CGContextFillRect(context, CGRectMake(0, top, left, bottom - top));
@@ -333,7 +386,8 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 @property(nonatomic) jlong owner;
 @property(nonatomic) jint kind;
 @property(nonatomic) jint style;
-@property(nonatomic) jint borderStyle;
+@property(nonatomic) jint borderRelief;
+@property(nonatomic) jint borderBevel;
 @property(nonatomic) jint accessibilityRole;
 @property(nonatomic, strong) UIView *clientView;
 @property(nonatomic, strong) UIView *nativeEditor;
@@ -354,7 +408,8 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 		self.contentMode = UIViewContentModeRedraw;
 		self.multipleTouchEnabled = YES;
 		self.enabled = YES;
-		self.borderStyle = SWT(DEFAULT);
+		self.borderRelief = SWT(DEFAULT);
+		self.borderBevel = SWT(DEFAULT);
 		self.hidden = YES;
 		_clientView = [[UIView alloc] initWithFrame:self.bounds];
 		_clientView.clipsToBounds = YES;
@@ -456,7 +511,7 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 - (void)setSnapshot:(CGImageRef)value {
 	/* Native resize may precede the queued Java Resize callback. A late paint
 	 * must not recreate retained storage for an empty native client. */
-	if (value != NULL && CGRectIsEmpty(swtClientBounds(self.bounds, _style))) value = NULL;
+	if (value != NULL && CGRectIsEmpty(swtClientBounds(self.bounds, _style, _borderRelief))) value = NULL;
 	if (value != NULL) CGImageRetain(value);
 	if (_snapshot != NULL) CGImageRelease(_snapshot);
 	_snapshot = value;
@@ -466,8 +521,9 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 	(void)rect;
 	if (_disposed) return;
 	CGContextRef gc = UIGraphicsGetCurrentContext();
-	swtDrawBorder(gc, self.bounds, _style, _borderStyle);
-	CGRect client = swtClientBounds(self.bounds, _style);
+	swtDrawBorder(gc, self.bounds, _style, _borderRelief);
+	swtDrawBorderBevel(gc, self.bounds, _style, _borderRelief, _borderBevel);
+	CGRect client = swtClientBounds(self.bounds, _style, _borderRelief);
 	if (_snapshot == NULL || CGRectIsEmpty(client)) return;
 	CGContextSaveGState(gc);
 	CGContextTranslateCTM(gc, client.origin.x, client.origin.y + client.size.height);
@@ -478,7 +534,7 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 }
 - (void)layoutSubviews {
 	[super layoutSubviews];
-	CGRect client = swtClientBounds(self.bounds, _style);
+	CGRect client = swtClientBounds(self.bounds, _style, _borderRelief);
 	_clientView.frame = client;
 	if (_nativeEditor != nil) _nativeEditor.frame = _clientView.bounds;
 	if (CGRectIsEmpty(client)) self.snapshot = NULL;
@@ -516,18 +572,18 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 	_primaryTouch = touches.anyObject;
 	if (_primaryTouch == nil) return;
 	[self becomeFirstResponder];
-	CGPoint point = swtClientPoint([_primaryTouch locationInView:self], _style);
+	CGPoint point = swtClientPoint([_primaryTouch locationInView:self], _style, _borderRelief);
 	swtSendInput(_peer, SWT(MOUSE_ENTER), point, 0, 0, 0, 0, 0, event.timestamp);
 	swtSendInput(_peer, SWT(MOUSE_DOWN), point, 1, 0, 0, 0, (jint)_primaryTouch.tapCount, event.timestamp);
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
 	if (!_disposed && _primaryTouch != nil && [touches containsObject:_primaryTouch]) {
-		swtSendInput(_peer, SWT(MOUSE_MOVE), swtClientPoint([_primaryTouch locationInView:self], _style), 0, 0, 0, SWT(BUTTON1), 0, event.timestamp);
+		swtSendInput(_peer, SWT(MOUSE_MOVE), swtClientPoint([_primaryTouch locationInView:self], _style, _borderRelief), 0, 0, 0, SWT(BUTTON1), 0, event.timestamp);
 	}
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
 	if (_disposed || _primaryTouch == nil || ![touches containsObject:_primaryTouch]) return;
-	CGPoint point = swtClientPoint([_primaryTouch locationInView:self], _style);
+	CGPoint point = swtClientPoint([_primaryTouch locationInView:self], _style, _borderRelief);
 	jint count = (jint)_primaryTouch.tapCount;
 	_primaryTouch = nil;
 	swtSendInput(_peer, SWT(MOUSE_UP), point, 1, 0, 0, SWT(BUTTON1), count, event.timestamp);
@@ -535,7 +591,7 @@ static void swtDrawBorder(CGContextRef context, CGRect bounds, jint style, jint 
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
 	if (_disposed || _primaryTouch == nil || ![touches containsObject:_primaryTouch]) return;
-	CGPoint point = swtClientPoint([_primaryTouch locationInView:self], _style);
+	CGPoint point = swtClientPoint([_primaryTouch locationInView:self], _style, _borderRelief);
 	_primaryTouch = nil;
 	/* A cancelled gesture must not activate an original widget's MouseUp handler. */
 	swtSendInput(_peer, SWT(MOUSE_EXIT), point, 0, 0, 0, 0, 0, event.timestamp);
@@ -830,10 +886,50 @@ JNIEXPORT void JNICALL JNI(setBounds)(JNI_ARGS, jlong peer, jint x, jint y, jint
 				&& width == (jint)floor(swtRoot.bounds.size.width) && height == (jint)floor(swtRoot.bounds.size.height);
 			view.autoresizingMask = fillViewport ? UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight : UIViewAutoresizingNone;
 			view.frame = CGRectMake(x, y, width, height);
-			if (CGRectIsEmpty(swtClientBounds(view.bounds, view.style))) view.snapshot = NULL;
+			if (CGRectIsEmpty(swtClientBounds(view.bounds, view.style, view.borderRelief))) view.snapshot = NULL;
 		});
 	}
 }
+JNIEXPORT void JNICALL JNI(setBorderRelief)(JNI_ARGS, jlong peer, jint relief) {
+	@autoreleasepool {
+		if (!swtOnDisplayThread(env)) return;
+		if (relief != SWT(DEFAULT) && relief != SWT(SHADOW_NONE)
+				&& relief != SWT(SHADOW_IN) && relief != SWT(SHADOW_OUT)
+				&& relief != SWT(SHADOW_ETCHED_IN) && relief != SWT(SHADOW_ETCHED_OUT)) {
+			swtThrow(env, "java/lang/IllegalArgumentException", "Invalid native border relief");
+			return;
+		}
+		swtUI(env, ^{
+			SWTUIKitView *view = swtView(peer);
+			if (view.borderRelief == relief) return;
+			view.borderRelief = relief;
+			/* Previous raster was sized for a different native client. */
+			view.snapshot = NULL;
+			[view setNeedsLayout];
+			[view setNeedsDisplay];
+		});
+	}
+}
+JNIEXPORT void JNICALL JNI(setBorderBevel)(JNI_ARGS, jlong peer, jint bevel) {
+	@autoreleasepool {
+		if (!swtOnDisplayThread(env)) return;
+		if (bevel != SWT(DEFAULT) && bevel != SWT(SHADOW_IN) && bevel != SWT(SHADOW_OUT)) {
+			swtThrow(env, "java/lang/UnsupportedOperationException", "This native border supports inset and outset only");
+			return;
+		}
+		__block BOOL supported = NO;
+		if (!swtUI(env, ^{
+			SWTUIKitView *view = swtView(peer);
+			supported = bevel == SWT(DEFAULT) || swtBorderWidth(view.style, view.borderRelief) != 0;
+			if (supported && view.borderBevel != bevel) {
+				view.borderBevel = bevel;
+				[view setNeedsDisplay];
+			}
+		})) return;
+		if (!supported) swtThrow(env, "java/lang/UnsupportedOperationException", "Control has no native border");
+	}
+}
+
 JNIEXPORT void JNICALL JNI(setVisible)(JNI_ARGS, jlong peer, jboolean visible) {
 	@autoreleasepool {
 		if (!swtOnDisplayThread(env)) return;
@@ -852,25 +948,6 @@ JNIEXPORT void JNICALL JNI(setEnabled)(JNI_ARGS, jlong peer, jboolean enabled) {
 			if (enabled) view.accessibilityTraits &= ~UIAccessibilityTraitNotEnabled; else view.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
 			if (!enabled) { view.primaryTouch = nil; [view resignFirstResponder]; }
 		});
-	}
-}
-JNIEXPORT void JNICALL JNI(setBorderStyle)(JNI_ARGS, jlong peer, jint style) {
-	@autoreleasepool {
-		if (!swtOnDisplayThread(env)) return;
-		if (style != SWT(DEFAULT) && style != SWT(SHADOW_IN) && style != SWT(SHADOW_OUT)) {
-			swtThrow(env, "java/lang/UnsupportedOperationException", "This native border supports inset and outset only");
-			return;
-		}
-		__block BOOL supported = NO;
-		if (!swtUI(env, ^{
-			SWTUIKitView *view = swtView(peer);
-			supported = style == SWT(DEFAULT) || swtBorderWidth(view.style) != 0;
-			if (supported && view.borderStyle != style) {
-				view.borderStyle = style;
-				[view setNeedsDisplay];
-			}
-		})) return;
-		if (!supported) swtThrow(env, "java/lang/UnsupportedOperationException", "Control has no native border");
 	}
 }
 JNIEXPORT void JNICALL JNI(setTitle)(JNI_ARGS, jlong peer, jstring title) {
@@ -961,6 +1038,19 @@ JNIEXPORT void JNICALL JNI(textContent)(JNI_ARGS, jlong peer, jstring value,
 	}
 }
 
+/* VoiceOver traits follow the existing SWT ACC role/state owner.
+ * Sharing this pure computation with native tests preserves old widget mappings. */
+static UIAccessibilityTraits swtAccessibilityTraits(jint role, jint state, BOOL enabled) {
+	UIAccessibilityTraits traits = UIAccessibilityTraitNone;
+	if (role == SWT(ROLE_PUSHBUTTON) || role == SWT(ROLE_CHECKBUTTON) || role == SWT(ROLE_RADIOBUTTON) || role == SWT(ROLE_COMBOBOX)) traits |= UIAccessibilityTraitButton;
+	if (role == SWT(ROLE_LABEL)) traits |= UIAccessibilityTraitStaticText;
+	if (role == SWT(ROLE_LINK)) traits |= UIAccessibilityTraitLink;
+	if (role == SWT(ROLE_SLIDER)) traits |= UIAccessibilityTraitAdjustable;
+	if ((state & (SWT(STATE_SELECTED) | SWT(STATE_CHECKED))) != 0) traits |= UIAccessibilityTraitSelected;
+	if ((state & SWT(STATE_DISABLED)) != 0 || !enabled) traits |= UIAccessibilityTraitNotEnabled;
+	return traits;
+}
+
 JNIEXPORT void JNICALL JNI(setAccessibility)(JNI_ARGS, jlong peer, jstring label, jint role, jint state) {
 	@autoreleasepool {
 		if (!swtOnDisplayThread(env)) return;
@@ -971,12 +1061,7 @@ JNIEXPORT void JNICALL JNI(setAccessibility)(JNI_ARGS, jlong peer, jstring label
 		swtUI(env, ^{
 			SWTUIKitView *view = swtView(peer);
 			/* Roles/states are the unchanged ACC constants, not a new widget model. */
-			UIAccessibilityTraits traits = UIAccessibilityTraitNone;
-			if (role == SWT(ROLE_PUSHBUTTON) || role == SWT(ROLE_CHECKBUTTON) || role == SWT(ROLE_RADIOBUTTON) || role == SWT(ROLE_COMBOBOX)) traits |= UIAccessibilityTraitButton;
-			if (role == SWT(ROLE_LABEL)) traits |= UIAccessibilityTraitStaticText;
-			if (role == SWT(ROLE_SLIDER)) traits |= UIAccessibilityTraitAdjustable;
-			if ((state & (SWT(STATE_SELECTED) | SWT(STATE_CHECKED))) != 0) traits |= UIAccessibilityTraitSelected;
-			if ((state & SWT(STATE_DISABLED)) != 0 || !view.enabled) traits |= UIAccessibilityTraitNotEnabled;
+			UIAccessibilityTraits traits = swtAccessibilityTraits(role, state, view.enabled);
 			view.isAccessibilityElement = role != 0 || value.length != 0;
 			view.accessibilityRole = role;
 			view.accessibilityLabel = role == SWT(ROLE_SLIDER) ? @"Scale" : value;
@@ -1522,7 +1607,8 @@ static JNINativeMethod swtMethods[] = {
 	{"setBounds", "(JIIII)V", (void *)JNI(setBounds)},
 	{"setVisible", "(JZ)V", (void *)JNI(setVisible)},
 	{"setEnabled", "(JZ)V", (void *)JNI(setEnabled)},
-	{"setBorderStyle", "(JI)V", (void *)JNI(setBorderStyle)},
+	{"setBorderRelief", "(JI)V", (void *)JNI(setBorderRelief)},
+	{"setBorderBevel", "(JI)V", (void *)JNI(setBorderBevel)},
 	{"setTitle", "(JLjava/lang/String;)V", (void *)JNI(setTitle)},
 	{"textContent", "(JLjava/lang/String;IIZILjava/lang/String;)V", (void *)JNI(textContent)},
 	{"getClipboardText", "()Ljava/lang/String;", (void *)JNI(getClipboardText)},

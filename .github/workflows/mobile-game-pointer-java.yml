@@ -1,0 +1,46 @@
+name: Mobile game pointer normalization (Java 21)
+on:
+  pull_request:
+    paths:
+      - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/**'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportSDL3FacadeProof.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/**'
+      - '.github/workflows/mobile-game-pointer-java.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/**'
+      - 'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportSDL3FacadeProof.java'
+      - 'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/**'
+      - '.github/workflows/mobile-game-pointer-java.yml'
+jobs:
+  portable-pointer-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Java 21 callback and multi-touch differential proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/mobile-input"
+          mkdir -p "$out"
+          javac --release 21 -Xlint:all -Werror -d "$out" \
+            'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/GamePointerGestures.java' \
+            'bundles/org.eclipse.swt/Eclipse SWT/common/org/eclipse/swt/internal/viewport/GameFrameworkPointerBridge.java' \
+            'bundles/org.eclipse.swt/Eclipse SWT Custom Widgets/common/org/eclipse/swt/custom/GameViewportInput.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/GamePointerGesturesProof.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportInputProof.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/custom/GameViewportSDL3FacadeProof.java' \
+            'tests/org.eclipse.swt.tests/native/org/eclipse/swt/internal/viewport/SDL3ScopedTouchProof.java'
+          java -cp "$out" org.eclipse.swt.internal.viewport.GamePointerGesturesProof
+          java -cp "$out" org.eclipse.swt.custom.GameViewportInputProof
+          java -cp "$out" org.eclipse.swt.internal.viewport.SDL3ScopedTouchProof
+          java -cp "$out" org.eclipse.swt.custom.GameViewportSDL3FacadeProof

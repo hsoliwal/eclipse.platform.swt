@@ -1056,8 +1056,7 @@ public class SWT {
 	 * <p>
 	 * SWT sends it to a control that became part-visible: the control and all its ancestors visible with a non-zero
 	 * size, the shell visible and not minimized, no container marking it hidden (see
-	 * <code>Control.isPartVisible ()</code>). <code>detail</code> holds the cause, <code>item</code> the origin
-	 * (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+	 * <code>Control.isPartVisible ()</code>). <code>detail</code> holds the cause, <code>item</code> the origin.
 	 * </p>
 	 *
 	 * @see org.eclipse.swt.events.PartVisibilityListener
@@ -1079,7 +1078,7 @@ public class SWT {
 	 * A viewport widget sends it when its window of visible rows changed, once per coalesced change and never while
 	 * it is not part-visible: <code>start</code> and <code>end</code> hold the first and last index on screen,
 	 * <code>detail</code> the cause bits, <code>count</code> 1 when the extents changed, <code>data</code> an
-	 * <code>int [][] {entered, left}</code> (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+	 * <code>int [][] {entered, left}</code>.
 	 * </p>
 	 *
 	 * @see org.eclipse.swt.events.ViewportListener
@@ -1703,7 +1702,7 @@ public class SWT {
 	 * <ul>
 	 * <li><code>Label</code></li>
 	 * <li><code>Group</code></li>
-	 * <li><code>Composite</code> and <code>Canvas</code> (Win32 native bevel)</li>
+	 * <li><code>Composite</code> and <code>Canvas</code> (explicit Win32 setBevelBorder)</li>
 	 * </ul>
 	 */
 	public static final int SHADOW_IN = 1 << 2;
@@ -1716,7 +1715,7 @@ public class SWT {
 	 * <li><code>Label</code></li>
 	 * <li><code>Group</code></li>
 	 * <li><code>ToolBar</code></li>
-	 * <li><code>Composite</code> and <code>Canvas</code> (Win32 native bevel)</li>
+	 * <li><code>Composite</code> and <code>Canvas</code> (explicit Win32 setBevelBorder)</li>
 	 * </ul>
 	 */
 	public static final int SHADOW_OUT = 1 << 3;
@@ -1727,7 +1726,7 @@ public class SWT {
 	 * <p><b>Used By:</b></p>
 	 * <ul>
 	 * <li><code>Group</code></li>
-	 * <li><code>Composite</code> and <code>Canvas</code> (Win32 native bevel)</li>
+	 * <li><code>Composite</code> and <code>Canvas</code> (explicit Win32 setBevelBorder)</li>
 	 * </ul>
 	 */
 	public static final int SHADOW_ETCHED_IN = 1 << 4;
@@ -1738,7 +1737,7 @@ public class SWT {
 	 * <p><b>Used By:</b></p>
 	 * <ul>
 	 * <li><code>Group</code></li>
-	 * <li><code>Composite</code> and <code>Canvas</code> (Win32 native bevel)</li>
+	 * <li><code>Composite</code> and <code>Canvas</code> (explicit Win32 setBevelBorder)</li>
 	 * </ul>
 	 */
 	public static final int SHADOW_ETCHED_OUT = 1 << 6;

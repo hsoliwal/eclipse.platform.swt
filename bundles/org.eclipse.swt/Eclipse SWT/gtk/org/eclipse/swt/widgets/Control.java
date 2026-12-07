@@ -62,12 +62,16 @@ public abstract class Control extends Widget implements Drawable {
 	/* GTK4: where the pointer last moved over this control, relative to it */
 	double pointerX, pointerY;
 	long redrawWindow, enableWindow, provider;
-	long borderProvider;
-	int borderStyle = SWT.DEFAULT;
+	/* One per-widget native CSS provider for opt-in edge relief; no extra GtkWidget. */
+	private int nativeBorderRelief = SWT.DEFAULT;
+	private long nativeBorderProvider;
+	/* Control.setBorderBevel: border-style only, on its own CSS provider. */
+	long borderBevelProvider;
+	int borderBevel = SWT.DEFAULT;
 	int drawCount, backgroundAlpha = 255;
 	long dragGesture, zoomGesture, rotateGesture, panGesture;
 	Composite parent;
-	/* part visibility (PartVisibility, docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md): watched controls of the subtree, registry slot, last state told, container mark */
+	/* part visibility (PartVisibility): watched controls of the subtree, registry slot, last state told, container mark */
 	int partCount, partIndex = -1;
 	byte partState;
 	boolean partHidden;
@@ -3292,6 +3296,243 @@ GdkRGBA getBaseGdkRGBA () {
 }
 
 /**
+ * Returns the opt-in native border relief, or SWT.DEFAULT before an override.
+ */
+public int getBorderRelief () {
+    checkWidget();
+    return nativeBorderRelief;
+}
+
+/**
+ * Returns the native widget that owns this Control's visible CSS frame.
+ * Scrollable widgets override this to use the existing scrolled-window peer.
+ */
+long borderHandle () {
+    return handle;
+}
+
+/**
+ * Applies GTK3/GTK4 native CSS relief on the border-owning widget rather than
+ * indiscriminately styling an inner child (for example GtkScrolledWindow's
+ * text/tree viewport). The original native widget and CSS owner remain intact.
+ */
+public void setBorderRelief (int relief) {
+    checkWidget();
+    if (!NativeBorderRelief.isValid(relief)) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+    if (relief == nativeBorderRelief) return;
+    long borderWidget = borderHandle();
+    if (borderWidget == 0) SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+    int previousBorderWidth = getBorderWidthInPixels();
+    if (nativeBorderProvider == 0 && relief != SWT.DEFAULT) {
+        long context = GTK.gtk_widget_get_style_context(borderWidget);
+        if (context == 0) SWT.error(SWT.ERROR_NOT_IMPLEMENTED);
+        long provider = GTK.gtk_css_provider_new();
+        if (provider == 0) SWT.error(SWT.ERROR_NO_HANDLES);
+        try {
+            GTK.gtk_style_context_add_provider(context, provider,
+                    GTK.GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        } finally {
+            // After successful attachment the GtkStyleContext owns the ref.
+            OS.g_object_unref(provider);
+        }
+        nativeBorderProvider = provider;
+    }
+    String declaration = NativeBorderRelief.gtkDeclaration(relief);
+    if (nativeBorderProvider != 0) {
+        // Match this native frame's CSS node, including GtkFrame and GtkScrolledWindow.
+        // Explicit Control relief outranks constructor-only Group shadow styling.
+        String selector = display.gtk_widget_class_get_css_name(borderWidget);
+        byte[] css = Converter.wcsToMbcs(
+                declaration.isEmpty() ? "" : selector + " { " + declaration + " }", true);
+        if (GTK.GTK4) {
+            GTK4.gtk_css_provider_load_from_data(nativeBorderProvider, css, -1);
+        } else {
+            GTK3.gtk_css_provider_load_from_data(nativeBorderProvider, css, -1, null);
+        }
+    }
+    nativeBorderRelief = relief;
+    GTK.gtk_widget_queue_resize(borderWidget);
+    GTK.gtk_widget_queue_draw(borderWidget);
+    if (previousBorderWidth != getBorderWidthInPixels()) borderReliefTrimChanged();
+}
+
+/**
+ * Returns whether an explicit relief currently draws a visible native edge.
+ * SWT.DEFAULT (the original theme border) and SWT.SHADOW_NONE do not.
+ */
+boolean hasVisibleBorderRelief () {
+	return nativeBorderRelief != SWT.DEFAULT && nativeBorderRelief != SWT.SHADOW_NONE;
+}
+
+/**
+ * Returns the native trim of an explicit visible relief: the CSS border width
+ * that GTK computes for the style context of {@link #borderHandle()}. It is
+ * the metric with which GtkFrame, GtkScrolledWindow and every GTK4 widget
+ * render and allocate their CSS box, so it follows the per-widget relief rule
+ * and any higher-priority user CSS rather than a hard-coded width.
+ * SWT.DEFAULT and SWT.SHADOW_NONE add no trim, so a reset restores the
+ * pre-existing border width exactly.
+ */
+int nativeBorderReliefInPixels () {
+	if (!hasVisibleBorderRelief ()) return 0;
+	long borderWidget = borderHandle ();
+	if (borderWidget == 0) return 0;
+	long context = GTK.gtk_widget_get_style_context (borderWidget);
+	if (context == 0) return 0;
+	GtkBorder border = new GtkBorder ();
+	gtk_style_context_get_border (context, GTK.gtk_widget_get_state_flags (borderWidget), border);
+	/* SWT exposes one symmetric border width; report the widest native side. */
+	return Math.max (Math.max (border.left, border.right), Math.max (border.top, border.bottom));
+}
+
+/**
+ * Called after an explicit relief changed this Control's native trim. As on
+ * win32, the ancestors are asked to lay the Control out again because its
+ * preferred size (computeSize/computeTrim) now includes the new trim.
+ */
+void borderReliefTrimChanged () {
+	requestLayout ();
+}
+
+/**
+ * Returns the same native border appearance as {@link #getBorderRelief()}.
+ * This is an API alias, not a separate border state or renderer.
+ *
+ * @return the existing native relief, or SWT.DEFAULT when unmodified
+ */
+public int getBorderStyle () {
+	return getBorderRelief ();
+}
+
+/**
+ * Selects the native border appearance through {@link #setBorderRelief(int)}.
+ * It preserves the receiver's original widget handle and native ownership,
+ * including platform-specific failure behavior and constructor style bits.
+ *
+ * @param style a relief value supported by setBorderRelief
+ */
+public void setBorderStyle (int style) {
+	setBorderRelief (style);
+}
+
+/**
+ * Returns the appearance selected for the receiver's existing native border
+ * by {@link #setBorderBevel(int)}. The initial value is {@link SWT#DEFAULT},
+ * which keeps the platform appearance and any relief selected with
+ * {@link #setBorderRelief(int)}.
+ *
+ * @return the border appearance
+ * @exception SWTException <ul>
+ * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
+ * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
+ * </ul>
+ * @see #setBorderBevel(int)
+ * @since 3.138
+ */
+public int getBorderBevel () {
+	checkWidget ();
+	return borderBevel;
+}
+
+/**
+ * Changes the appearance of the receiver's existing native border without
+ * changing its width, client area, children, or constructor style bits.
+ * <p>
+ * The appearance is one of {@link SWT#DEFAULT}, {@link SWT#SHADOW_IN},
+ * {@link SWT#SHADOW_OUT}, {@link SWT#SHADOW_ETCHED_IN}, or
+ * {@link SWT#SHADOW_ETCHED_OUT}. These values are individual method arguments,
+ * not flags to combine with the receiver's constructor styles. DEFAULT restores
+ * the appearance selected by the platform and by {@link #setBorderRelief(int)}.
+ * IN and OUT select sunken and raised edges; the etched variants select groove
+ * and ridge edges. Both appearances occupy the existing border, including when
+ * that border is only one pixel wide. This property never removes a border, so
+ * {@link SWT#SHADOW_NONE} is not a permitted value.
+ * </p><p>
+ * An explicit appearance requires SWT.BORDER and a supported native frame
+ * whose four CSS border edges have a positive width. Every <code>Shell</code>,
+ * and every control or platform without that frame, rejects the request
+ * without changing state. This method does not add a border to an unbordered
+ * control. When a relief is also selected, the explicit appearance takes
+ * precedence for the border style; the relief keeps its border width.
+ * </p><p>
+ * For the native relief itself, which may add or remove the edge and change
+ * the border width, see {@link #setBorderStyle(int)} and
+ * {@link #setBorderRelief(int)}.
+ * </p>
+ * @param bevel the new border appearance
+ * @exception IllegalArgumentException <ul>
+ * <li>ERROR_INVALID_ARGUMENT - if the appearance is not one of the listed values</li>
+ * </ul>
+ * @exception SWTException <ul>
+ * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
+ * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
+ * </ul>
+ * @exception SWTError <ul>
+ * <li>ERROR_NOT_IMPLEMENTED - if the receiver has no supported native border</li>
+ * </ul>
+ * @see #getBorderBevel()
+ * @see #setBorderStyle(int)
+ * @see #setBorderRelief(int)
+ * @since 3.138
+ */
+public void setBorderBevel (int bevel) {
+	checkWidget ();
+	String edge = switch (bevel) {
+		case SWT.DEFAULT -> "";
+		case SWT.SHADOW_IN -> "inset";
+		case SWT.SHADOW_OUT -> "outset";
+		case SWT.SHADOW_ETCHED_IN -> "groove";
+		case SWT.SHADOW_ETCHED_OUT -> "ridge";
+		default -> null;
+	};
+	if (edge == null) error (SWT.ERROR_INVALID_ARGUMENT);
+	if (borderBevel == bevel) return;
+	long widget = borderBevelHandle ();
+	if (bevel != SWT.DEFAULT) {
+		if ((style & SWT.BORDER) == 0 || widget == 0 || this instanceof Shell) error (SWT.ERROR_NOT_IMPLEMENTED);
+		GtkBorder border = new GtkBorder ();
+		gtk_style_context_get_border (GTK.gtk_widget_get_style_context (widget),
+				GTK.gtk_widget_get_state_flags (widget), border);
+		if (border.left <= 0 || border.right <= 0 || border.top <= 0 || border.bottom <= 0) {
+			error (SWT.ERROR_NOT_IMPLEMENTED);
+		}
+	}
+	long context = GTK.gtk_widget_get_style_context (widget);
+	if (borderBevelProvider == 0) {
+		borderBevelProvider = GTK.gtk_css_provider_new ();
+		if (borderBevelProvider == 0) error (SWT.ERROR_NO_HANDLES);
+		/* Above the relief provider (APPLICATION + 1), so an explicit appearance
+		 * deterministically selects the border style; still below user CSS. */
+		GTK.gtk_style_context_add_provider (context, borderBevelProvider,
+				GTK.GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+		/* The style context owns this reference until the native widget is destroyed. */
+		OS.g_object_unref (borderBevelProvider);
+	}
+	/* Keep the color and relief providers independent: setBackground/setForeground
+	 * and setBorderRelief must not replace this style. Width, padding, focus
+	 * outline and content are untouched. */
+	String css = bevel == SWT.DEFAULT ? "" : display.gtk_widget_class_get_css_name (widget)
+			+ " { border-style: " + edge + "; }";
+	byte [] bytes = Converter.wcsToMbcs (css, true);
+	if (GTK.GTK4) {
+		GTK4.gtk_css_provider_load_from_data (borderBevelProvider, bytes, -1);
+	} else {
+		GTK3.gtk_css_provider_load_from_data (borderBevelProvider, bytes, -1, null);
+	}
+	borderBevel = bevel;
+	GTK.gtk_widget_queue_draw (widget);
+}
+
+/**
+ * Returns the native frame whose CSS border-style setBorderBevel may change,
+ * or 0 when this control has no supported frame. Distinct from
+ * {@link #borderHandle()}, which owns the relief.
+ */
+long borderBevelHandle () {
+	return 0;
+}
+
+/**
  * Returns the receiver's border width in points.
  *
  * @return the border width
@@ -3305,104 +3546,9 @@ public int getBorderWidth () {
 	return getBorderWidthInPixels();
 }
 
-/**
- * Returns the explicit appearance of the receiver's existing native border.
- * The initial value is {@link SWT#DEFAULT}, which uses the platform appearance.
- *
- * @return the border style
- * @exception SWTException <ul>
- * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
- * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
- * </ul>
- * @see #setBorderStyle(int)
- * @since 3.138
- */
-public int getBorderStyle () {
-	checkWidget ();
-	return borderStyle;
-}
-
-/**
- * Changes the appearance of the receiver's existing native border without
- * changing its width, client area, children, or constructor style bits.
- * <p>
- * The style is one of {@link SWT#DEFAULT}, {@link SWT#SHADOW_IN},
- * {@link SWT#SHADOW_OUT}, {@link SWT#SHADOW_ETCHED_IN}, or
- * {@link SWT#SHADOW_ETCHED_OUT}. These values are individual method arguments,
- * not flags to combine with the receiver's constructor styles. DEFAULT restores
- * the original platform appearance. IN and OUT select sunken and raised edges;
- * the etched variants select groove and ridge edges. Both appearances occupy
- * the existing border, including when that border is only one pixel wide.
- * </p><p>
- * An explicit style requires SWT.BORDER and a supported native frame. A control
- * or platform without that frame rejects the request without changing state.
- * This method does not add a border to an unbordered control.
- * </p>
- * @param borderStyle the new border appearance
- * @exception IllegalArgumentException <ul>
- * <li>ERROR_INVALID_ARGUMENT - if the style is not one of the listed values</li>
- * </ul>
- * @exception SWTException <ul>
- * <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
- * <li>ERROR_THREAD_INVALID_ACCESS - if not called from the creating thread</li>
- * </ul>
- * @exception SWTError <ul>
- * <li>ERROR_NOT_IMPLEMENTED - if the receiver has no supported native border</li>
- * </ul>
- * @see #getBorderStyle()
- * @since 3.138
- */
-public void setBorderStyle (int borderStyle) {
-	checkWidget ();
-	String edge = switch (borderStyle) {
-		case SWT.DEFAULT -> "";
-		case SWT.SHADOW_IN -> "inset";
-		case SWT.SHADOW_OUT -> "outset";
-		case SWT.SHADOW_ETCHED_IN -> "groove";
-		case SWT.SHADOW_ETCHED_OUT -> "ridge";
-		default -> null;
-	};
-	if (edge == null) error (SWT.ERROR_INVALID_ARGUMENT);
-	if (this.borderStyle == borderStyle) return;
-	long widget = borderHandle ();
-	if (borderStyle != SWT.DEFAULT) {
-		if ((style & SWT.BORDER) == 0 || widget == 0) error (SWT.ERROR_NOT_IMPLEMENTED);
-		GtkBorder border = new GtkBorder ();
-		gtk_style_context_get_border (GTK.gtk_widget_get_style_context (widget),
-				GTK.gtk_widget_get_state_flags (widget), border);
-		if (border.left <= 0 || border.right <= 0 || border.top <= 0 || border.bottom <= 0) {
-			error (SWT.ERROR_NOT_IMPLEMENTED);
-		}
-	}
-	long context = GTK.gtk_widget_get_style_context (widget);
-	if (borderProvider == 0) {
-		borderProvider = GTK.gtk_css_provider_new ();
-		if (borderProvider == 0) error (SWT.ERROR_NO_HANDLES);
-		GTK.gtk_style_context_add_provider (context, borderProvider, GTK.GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-		/* The style context owns this reference until the native widget is destroyed. */
-		OS.g_object_unref (borderProvider);
-	}
-	/* Keep the color provider independent: setBackground/setForeground must not
-	 * replace this style. Width, padding, focus outline and content are untouched. */
-	String css = borderStyle == SWT.DEFAULT ? "" : display.gtk_widget_class_get_css_name (widget)
-			+ " { border-style: " + edge + "; }";
-	byte [] bytes = Converter.wcsToMbcs (css, true);
-	if (GTK.GTK4) {
-		GTK4.gtk_css_provider_load_from_data (borderProvider, bytes, -1);
-	} else {
-		GTK3.gtk_css_provider_load_from_data (borderProvider, bytes, -1, null);
-	}
-	this.borderStyle = borderStyle;
-	GTK.gtk_widget_queue_draw (widget);
-}
-
-long borderHandle () {
-	return 0;
-}
-
 int getBorderWidthInPixels () {
 	checkWidget();
-	return 0;
+	return nativeBorderReliefInPixels ();
 }
 
 int getClientWidth () {
@@ -4272,7 +4418,18 @@ void cairoClipRegion (long cairo) {
 	GDK.gdk_cairo_region(cairo, actualRegion);
 	Cairo.cairo_clip(cairo);
 	Cairo.cairo_paint(cairo);
-	eventRegion = actualRegion;
+	if (eventRegion == 0) {
+		eventRegion = actualRegion;
+	} else {
+		/*
+		 * Replace the contents of the existing eventRegion instead of leaking it on
+		 * every draw. The object stays the same, because a paint GC may still hold
+		 * it as its regionSet: (E & A) | A == A.
+		 */
+		Cairo.cairo_region_intersect(eventRegion, actualRegion);
+		Cairo.cairo_region_union(eventRegion, actualRegion);
+		Cairo.cairo_region_destroy(actualRegion);
+	}
 }
 
 
@@ -4316,8 +4473,12 @@ long gtk_draw (long widget, long cairo) {
     if ((state & OBSCURED) != 0) {
         return 0;
     }
-	GdkRectangle rect = new GdkRectangle ();
-	GDK.gdk_cairo_get_clip_rectangle (cairo, rect);
+	boolean hooksPaint = hooksPaint ();
+	GdkRectangle rect = null;
+	if (hooksPaint) {
+		rect = new GdkRectangle ();
+		GDK.gdk_cairo_get_clip_rectangle (cairo, rect);
+	}
 	/*
 	 * Modify the drawing of the widget with cairo_clip.
 	 * Doesn't modify input handling at this time.
@@ -4326,7 +4487,7 @@ long gtk_draw (long widget, long cairo) {
 	if (drawRegion) {
 		cairoClipRegion(cairo);
 	}
-    if (!hooksPaint()) {
+    if (!hooksPaint) {
         return 0;
     }
 	Event event = new Event ();
@@ -5308,6 +5469,7 @@ void release (boolean destroy) {
 void releaseHandle () {
 	super.releaseHandle ();
 	fixedHandle = 0;
+	nativeBorderProvider = 0; // released with the GtkStyleContext
 	parent = null;
 	cairoDisposeRegion();
 }
@@ -5315,8 +5477,7 @@ void releaseHandle () {
 /**
  * Adds the listener to the collection of listeners who will be notified when the receiver becomes part-visible or
  * part-hidden (see {@link #isPartVisible()}), by sending it one of the messages defined in the
- * <code>PartVisibilityListener</code> interface. SWT sends them itself, once per transition
- * (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * <code>PartVisibilityListener</code> interface. SWT sends them itself, once per transition.
  *
  * @param listener the listener which should be notified
  *
@@ -5365,7 +5526,7 @@ public void removePartVisibilityListener (PartVisibilityListener listener) {
  * Returns <code>true</code> if the receiver is part-visible: the receiver and all its ancestors up to its shell are
  * visible, have a width and height above zero and are not marked with {@link #setPartHidden(boolean)}, and the shell
  * is not minimized. Non-selected tab pages, non-top stack pages and the controls of collapsed expand items are hidden
- * by their containers, so they are not part-visible (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * by their containers, so they are not part-visible.
  *
  * @return the receiver's part visibility state
  *
@@ -5466,7 +5627,7 @@ void releaseWidget () {
 		accessible.internal_dispose_Accessible ();
 	}
 	accessible = null;
-	borderProvider = 0;
+	borderBevelProvider = 0;
 	region = null;
 	if (dragGesture != 0) {
 		OS.g_object_unref(dragGesture);
@@ -5528,7 +5689,7 @@ void flushQueueOnDnd() {
 }
 
 boolean sendDragEvent (int button, int stateMask, int x, int y, boolean isStateMask) {
-	if (OS.isWayland() && dragDetectionQueue != null) {
+	if (dragDetectionQueue != null && OS.isWayland()) {
 		// Flush events used to detect drag&drop just before sending `DragDetect` event.
 		// This is to maintain the same order of events as on other platforms.
 		flushQueueOnDnd();
@@ -5694,7 +5855,7 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 		 * event, similar to the way the caching logic does it when receiving a
 		 * MouseMove event. See bug 529126.
 		 */
-		if (OS.isWayland() && dragDetectionQueue != null) {
+		if (dragDetectionQueue != null && OS.isWayland()) {
 			/*
 			 * The first event in the queue will always be a MouseDown, as
 			 * the queue is only ever created if a MouseDown event is being cached.
@@ -5714,9 +5875,9 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 		 * hook these events. Without them queued a control with only a DragSource never detects
 		 * the drag (issue #1145).
 		 */
-		boolean waylandDragDetect = OS.isWayland()
-				&& ((type == SWT.MouseDown && button == 1 && (this.state & DRAG_DETECT) != 0 && wantDragDropDetection ())
-						|| dragDetectionQueue != null);
+		boolean waylandDragDetect = ((type == SWT.MouseDown && button == 1 && (this.state & DRAG_DETECT) != 0 && wantDragDropDetection ())
+				|| dragDetectionQueue != null)
+				&& OS.isWayland();
         if (!waylandDragDetect) {
             return true;
         }
@@ -7261,18 +7422,30 @@ boolean showMenu (int x, int y, int detail) {
 		if (menu != null && !menu.isDisposed ()) {
 			if (GTK.GTK4) {
 
+				/*
+				 * Parent the popover to the top handle: GtkTreeView keeps its header buttons'
+				 * CSS nodes under a node of its own, so gtk_widget_set_parent on it fails the
+				 * gtk_css_node_insert_after assertion. The location is relative to the
+				 * event handle, which the click gesture is attached to.
+				 */
+				long menuParent = topHandle ();
+				long eventHandle = eventHandle ();
+				double [] menuX = new double [] {x}, menuY = new double [] {y};
+                if (menuParent != eventHandle) {
+                    GTK4.gtk_widget_translate_coordinates(eventHandle, menuParent, x, y, menuX, menuY);
+                }
 				long temp = 0;
 				if (GTK.gtk_widget_get_parent(menu.handle) != 0) {
 					temp = OS.g_object_ref(menu.handle);
 					GTK.gtk_widget_unparent(menu.handle);
 				}
-				GTK.gtk_widget_set_parent(menu.handle, this.handle);
+				GTK.gtk_widget_set_parent(menu.handle, menuParent);
                 if (temp != 0) {
                     OS.g_object_unref(temp);
                 }
 
 
-				menu.setLocation(x, y);
+				menu.setLocation((int) menuX [0], (int) menuY [0]);
 				menu.setVisible(true);
 
 				return true;

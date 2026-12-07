@@ -183,6 +183,13 @@ void deregister () {
     }
 }
 
+/* Control.setBorderBevel is drawn after AppKit and Control's relief painter. */
+@Override
+void drawRect (long id, long sel, NSRect rect) {
+	super.drawRect(id, sel, rect);
+	drawBorderBevel(id);
+}
+
 /**
  * Returns a rectangle which describes the area of the
  * receiver which is capable of displaying data (that is,
@@ -230,7 +237,7 @@ public ScrollBar getHorizontalBar () {
  * Adds the listener to the collection of listeners who will be notified when the window of visible rows of the
  * receiver changes, by sending it the <code>viewportChanged</code> message defined in the
  * <code>ViewportListener</code> interface. Viewport widgets (Tree, Table, List, the drawn planes) send it once per
- * coalesced change, never while not part-visible (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md).
+ * coalesced change, never while not part-visible.
  *
  * @param listener the listener which should be notified
  *

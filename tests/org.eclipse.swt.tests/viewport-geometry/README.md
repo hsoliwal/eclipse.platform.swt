@@ -1,7 +1,7 @@
 # SWT resident viewport-window bounds — 2026-10-19
 
 Target base:59eb59e085425cb9591a0024cdfb7c79502eb485.
-Canonical recipe/evidence: https://github.com/hsoliwal/com.synexia/pull/12470
+Canonical recipe/evidence: maintained outside this repository.
 Source pin:f3cebda868c7c15459f295223ff6abb3e987b95e (docs c2d701d514a62d476c8828691200b9cb0fffde93).
 Crate:synexia-openrewrite-recipes/recipes/widget-backing-20261014/viewport-geometry-20261019/.
 Recipe:com.synexia.rewrite.M3SwtViewportGeometryRecipe, extending unchanged

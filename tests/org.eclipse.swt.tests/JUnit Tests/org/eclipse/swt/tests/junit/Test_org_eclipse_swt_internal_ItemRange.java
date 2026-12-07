@@ -17,7 +17,6 @@ package org.eclipse.swt.tests.junit;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.eclipse.swt.internal.ItemRange;
-import org.eclipse.swt.widgets.*;
 import org.junit.jupiter.api.*;
 
 /**
@@ -88,6 +87,21 @@ public class Test_org_eclipse_swt_internal_ItemRange {
 		assertArrayEquals (new int [] {9, 1, 1, 4}, indices);
 	}
 
+	@Test
+	public void test_coalesceReadsOnlyTheRequestedPrefix () {
+		int last = Integer.MAX_VALUE;
+		int [] sorted = {1, 2, last, last, -1, 0};
+		assertArrayEquals (new ItemRange [] {ItemRange.of (1, 2), ItemRange.of (last, last)},
+			ItemRange.coalesce (sorted, 4));
+		assertArrayEquals (new int [] {1, 2, last, last, -1, 0}, sorted);
+		int [] unordered = {9, 4, 5, 4, -1};
+		assertArrayEquals (new ItemRange [] {ItemRange.of (4, 5), ItemRange.of (9, 9)},
+			ItemRange.coalesce (unordered, 4));
+		assertArrayEquals (new int [] {9, 4, 5, 4, -1}, unordered);
+		assertEquals (0, ItemRange.coalesce (unordered, 0).length);
+		assertArrayEquals (new ItemRange [] {ItemRange.of (9, 9)}, ItemRange.coalesce (unordered, 1));
+	}
+
 
 	@Test
 	public void test_upperIntBoundaryAndNonAdjacentRuns () {
@@ -114,8 +128,7 @@ public class Test_org_eclipse_swt_internal_ItemRange {
 
 	@Test
 	public void test_duplicateAtMaximumIntCoalescesOnce () {
-		/* Release-blocking regression: int overflow in +1 must not split duplicates.
-		 * The current implementation needs the canonical source-pinned recipe fix. */
+		/* Keep the repaired adjacency check from splitting repeated maximum indices. */
 		int last = Integer.MAX_VALUE;
 		ItemRange [] ranges = ItemRange.coalesce (new int [] {last, last});
 		assertArrayEquals (new ItemRange [] {ItemRange.of (last, last)}, ranges);

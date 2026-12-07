@@ -17,8 +17,8 @@ package org.eclipse.swt.events;
 import org.eclipse.swt.widgets.*;
 
 /**
- * Instances of this class are sent when the window of visible rows of a viewport widget changed
- * (docs/m3/visibility/VISIBILITY_AND_VIEWPORT.md). Indexes are positions in the widget's flattened visible order (a
+ * Instances of this class are sent when the window of visible rows of a viewport widget changed.
+ * Indexes are positions in the widget's flattened visible order (a
  * Tree counts its expanded rows); ranges are ascending, coalesced pairs <code>[start0, end0, start1, end1, ...]</code>
  * with inclusive ends.
  *

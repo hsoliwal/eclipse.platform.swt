@@ -14,6 +14,8 @@
  *******************************************************************************/
 package org.eclipse.swt.internal.mobile;
 
+import org.eclipse.swt.SWT;
+
 /**
  * OS binding owned by the mobile SWT platform source set. SWT widget state stays
  * in the original Widget/Control/Display owners. Native callbacks enqueue work
@@ -64,13 +66,21 @@ public interface MobilePlatform {
 	void setVisible(long peer, boolean visible);
 	void setEnabled(long peer, boolean enabled);
 	/**
-	 * Changes only an existing native border's appearance. A successful call must
-	 * preserve the native view, content bounds and event coordinates. Older
-	 * transports retain their default appearance and refuse an explicit style.
+	 * Opt-in native edge relief. Default retains older MobilePlatform providers' ABI.
+	 * Implementors must update native client trim before accepting a new value.
 	 */
-	default void setBorderStyle(long peer, int style) {
-		if (style != org.eclipse.swt.SWT.DEFAULT)
-			throw new UnsupportedOperationException("Native border styles are not implemented by this transport");
+	default void setBorderRelief(long peer, int relief) {
+		if (relief != SWT.DEFAULT) throw new UnsupportedOperationException("Native border relief unavailable on this mobile transport");
+	}
+	/**
+	 * Changes only an existing native border's appearance (Control.setBorderBevel).
+	 * A successful call must preserve the native view, content bounds and event
+	 * coordinates. Older transports retain their default appearance and refuse
+	 * an explicit appearance.
+	 */
+	default void setBorderBevel(long peer, int bevel) {
+		if (bevel != SWT.DEFAULT)
+			throw new UnsupportedOperationException("Native border bevels are not implemented by this transport");
 	}
 	void setTitle(long peer, String title);
 	/** Real system clipboard text, read only on the SWT Display thread. */

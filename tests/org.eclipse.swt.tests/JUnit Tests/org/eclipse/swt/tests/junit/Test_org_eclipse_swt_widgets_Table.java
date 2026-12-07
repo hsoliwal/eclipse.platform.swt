@@ -54,7 +54,6 @@ import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Table;
 import org.eclipse.swt.widgets.TableColumn;
 import org.eclipse.swt.widgets.TableItem;
-import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Listener;
 import org.eclipse.swt.widgets.ScrollBar;
 import org.eclipse.swt.widgets.Text;
@@ -534,6 +533,66 @@ public void test_virtualGtkClearKeepsDataInvalidated() throws Exception {
 }
 
 @Test
+public void test_virtualGtkPageRefreshInvalidatesOnlyResidentFacadeIndices() throws Exception {
+	if (!isGtk3()) return;
+	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.V_SCROLL, "true");
+	requireBoundedGtkView(virtualTable);
+	virtualTable.setBounds(0, 0, 360, 220);
+	/* A real TableColumn avoids unrelated default-column width measurement.
+	 * This test isolates the sparse cached-state invalidation lane. */
+	TableColumn column = new TableColumn(virtualTable, SWT.LEFT);
+	column.setWidth(120);
+	virtualTable.setItemCount(2_000_000);
+	TableItem early = virtualTable.getItem(17);
+	TableItem middle = virtualTable.getItem(500_000);
+	TableItem late = virtualTable.getItem(1_990_000);
+	early.setText("early");
+	middle.setText("middle");
+	late.setText("late");
+	Method cached = TableItem.class.getDeclaredMethod("isCachedState");
+	cached.setAccessible(true);
+	assertTrue((Boolean) cached.invoke(early));
+	assertTrue((Boolean) cached.invoke(middle));
+	assertTrue((Boolean) cached.invoke(late));
+	Field storageField = Table.class.getDeclaredField("virtualItems");
+	storageField.setAccessible(true);
+	Object storage = storageField.get(virtualTable);
+	Method materializedCount = storage.getClass().getDeclaredMethod("size");
+	materializedCount.setAccessible(true);
+	int initialResidents = (Integer) materializedCount.invoke(storage);
+	Method refresh = Table.class.getDeclaredMethod("refreshPageRows", int.class, int.class);
+	refresh.setAccessible(true);
+
+	refresh.invoke(virtualTable, 499_999, 500_001);
+	assertTrue((Boolean) cached.invoke(early), "earlier unrelated facade must remain cached");
+	assertFalse((Boolean) cached.invoke(middle), "in-range facade must be invalidated");
+	assertTrue((Boolean) cached.invoke(late), "later unrelated facade must remain cached");
+	assertEquals(initialResidents, materializedCount.invoke(storage),
+			"page refresh must not materialize missing rows");
+	assertSame(middle, virtualTable.getItem(500_000), "stable middle facade");
+
+	/* A huge logical interval must still only touch resident objects, and
+	 * the native Table remains the one authoritative owner of the facades. */
+	refresh.invoke(virtualTable, 0, 1_999_999);
+	assertFalse((Boolean) cached.invoke(early));
+	assertFalse((Boolean) cached.invoke(late));
+	assertEquals(initialResidents, materializedCount.invoke(storage));
+	assertSame(early, virtualTable.getItem(17));
+	assertSame(late, virtualTable.getItem(1_990_000));
+	/* Once mapped, GTK must own a positive number of native rows, but
+	 * never one native object for every logical row. A hidden table's empty
+	 * tree model would otherwise make the previous bound trivially true. */
+	shell.setSize(420, 280);
+	shell.open();
+	SwtTestUtil.processEvents();
+	int nativeRows = attachedGtkTableRows(virtualTable);
+	assertTrue(nativeRows > 0 && nativeRows < 128,
+			"mapped native TreeView must retain only a bounded row window, got " + nativeRows);
+	assertEquals(2_000_000, virtualTable.getItemCount(),
+			"native viewport residency must not change the logical Table extent");
+}
+
+@Test
 public void test_virtualGtkBoundedTableSizingDoesNotPopulateColdLogicalRows() throws Exception {
 	if (!isGtk3()) return;
 	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.V_SCROLL, "true");
@@ -826,6 +885,55 @@ public void test_virtualGtkTableColumnPackReadsSparsePopulatedStorage() throws E
 	assertSame(distant, virtualTable.getItem(900_000));
 }
 
+/*
+ * The facades of a VIRTUAL Table live in its VirtualItemStorage. The Table asks that store about
+ * a facade by identity (indexOf, and the cached/checked/pinned state read for every painted row):
+ * with tens of thousands of materialized rows, each question must probe a few slots of the
+ * store's identity table, not compare every materialized facade.
+ */
+@Test
+public void test_virtualFacadeIdentityQueriesStayBoundedWithManyMaterializedRows() throws Exception {
+	final int count = 50_000;
+	Table virtualTable = new Table(shell, SWT.VIRTUAL | SWT.MULTI);
+	assumeForkVirtualStore(virtualTable);
+	virtualTable.setBounds(0, 0, 300, 300);
+	virtualTable.addListener(SWT.SetData, event -> ((TableItem) event.item).setText("row " + event.index));
+	virtualTable.setItemCount(count);
+	TableItem[] items = new TableItem[count];
+	for (int i = 0; i < count; i++) {
+		items[i] = virtualTable.getItem(i);
+	}
+	Field store = Table.class.getDeclaredField("virtualItems");
+	store.setAccessible(true);
+	Object storage = store.get(virtualTable);
+	assertNotNull(storage, "a VIRTUAL Table keeps its facades in a VirtualItemStorage");
+	Field probes = storage.getClass().getDeclaredField("identityProbes");
+	Field builds = storage.getClass().getDeclaredField("identityBuilds");
+	probes.setAccessible(true);
+	builds.setAccessible(true);
+	long before = probes.getLong(storage);
+	int queries = 0;
+	for (int i = 0; i < count; i += 50, queries++) {
+		assertEquals(i, virtualTable.indexOf(items[i]));
+	}
+	long perQuery = (probes.getLong(storage) - before) / queries;
+	assertTrue(perQuery <= 8, "indexOf probed " + perQuery + " slots per facade among " + count + " materialized facades");
+
+	shell.open();
+	virtualTable.setTopIndex(count / 2);
+	SwtTestUtil.processEvents();
+	long rebuilds = builds.getLong(storage);
+	before = probes.getLong(storage);
+	virtualTable.redraw();
+	virtualTable.update();
+	SwtTestUtil.processEvents();
+	long painted = probes.getLong(storage) - before;
+	assertTrue(painted < count / 4, "a paint of the visible rows probed " + painted + " slots; a scan compares up to " + count + " facades per question");
+	assertEquals(rebuilds, builds.getLong(storage), "a paint that adds no facade does not rebuild the identity table");
+	assertSame(items[count / 2], virtualTable.getItem(count / 2));
+	assertEquals(count / 2, virtualTable.indexOf(items[count / 2]));
+}
+
 @Test
 @SuppressWarnings("unchecked")
 public void test_virtualGtkBoundedTableAccessibleIncludesPartialBottomRow() throws Exception {
@@ -939,6 +1047,259 @@ private static void assumeForkVirtualStore(Table table) {
 		// no TableStockItems in this SWT
 	} catch (IllegalAccessException e) {
 		throw new IllegalStateException(e);
+	}
+}
+
+private static int virtualFacadeCount(Table table) throws Exception {
+	Field storageField = Table.class.getDeclaredField("virtualItems");
+	storageField.setAccessible(true);
+	Object storage = storageField.get(table);
+	Method size = storage.getClass().getDeclaredMethod("size");
+	size.setAccessible(true);
+	return (Integer) size.invoke(storage);
+}
+
+/**
+ * Native rows attached to the GtkTreeView, TableItem facades and the cells and rows painted by one redraw, each
+ * measured on its own: residency is sampled from the native model and the item store, paint from PaintItem events.
+ */
+private static int[] virtualTableResidency(Table table, int[] cells, java.util.Set<TableItem> rows) throws Exception {
+	SwtTestUtil.processEvents(200, null);
+	cells[0] = 0;
+	rows.clear();
+	table.redraw();
+	SwtTestUtil.processEvents(200, null);
+	return new int[] {attachedGtkTableRows(table), virtualFacadeCount(table), cells[0], rows.size(), table.getTopIndex()};
+}
+
+@Test
+public void test_virtualGtkBoundedTableAttachesOnlyVisibleRowsAtFirstPaintJumpPagingAndEnd() throws Exception {
+	if (!isGtk3()) return;
+	int rows = 200_000, overscan = 8;
+	int shells = shell.getDisplay().getShells().length;
+	int shellChildren = shell.getChildren().length;
+	StringBuilder report = new StringBuilder();
+	/* "false" is the full logical model (one GtkTreeView row per logical row): the control of this measurement */
+	for (String mode : new String[] {"false", "true"}) {
+		Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.MULTI | SWT.V_SCROLL, mode);
+		boolean bounded = "true".equals(mode);
+		if (bounded) requireBoundedGtkView(virtualTable);
+		String name = bounded ? "bounded view" : "full-model control";
+		virtualTable.setBounds(0, 0, 360, 220);
+		int[] filled = {0}, painted = {0};
+		java.util.Set<TableItem> paintedRows = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		virtualTable.addListener(SWT.SetData, event -> {
+			filled[0]++;
+			((TableItem) event.item).setText("row " + event.index);
+		});
+		virtualTable.addListener(SWT.PaintItem, event -> {
+			painted[0]++;
+			paintedRows.add((TableItem) event.item);
+		});
+		virtualTable.setItemCount(rows);
+		shell.setSize(400, 280);
+		shell.open();
+		int itemHeight = Math.max(1, virtualTable.getItemHeight());
+		int visible = (virtualTable.getClientArea().height + itemHeight - 1) / itemHeight;
+		assertTrue(visible > 0 && visible < 64, name + ": visible rows " + visible);
+		int nativeBound = visible + 2 * overscan + 2;
+		int steps = 0, maxPainted = 0;
+		String[] phases = {"first paint", "jump", "paging", "end"};
+		TableItem jumpItem = null;
+		for (String phase : phases) {
+			switch (phase) {
+				case "first paint" -> steps++;
+				case "jump" -> {
+					virtualTable.setTopIndex(rows / 2);
+					steps++;
+				}
+				case "paging" -> {
+					ScrollBar bar = virtualTable.getVerticalBar();
+					for (int page = 0; page < 5; page++) {
+						bar.setSelection(bar.getSelection() + bar.getPageIncrement());
+						SwtTestUtil.processEvents(100, null);
+						steps++;
+					}
+				}
+				case "end" -> {
+					virtualTable.setTopIndex(rows - 1);
+					SwtTestUtil.processEvents(100, null);
+					virtualTable.showItem(virtualTable.getItem(rows - 1));
+					steps += 2;
+				}
+				default -> throw new IllegalStateException(phase);
+			}
+			int[] sample = virtualTableResidency(virtualTable, painted, paintedRows);
+			report.append("VIRTUAL-TABLE-RESIDENCY ").append(name).append(' ').append(phase).append(": rows=").append(rows)
+					.append(" visible=").append(visible).append(" nativeRows=").append(sample[0]).append(" items=").append(sample[1])
+					.append(" paintedCells=").append(sample[2]).append(" paintedRows=").append(sample[3]).append(" top=")
+					.append(sample[4]).append(" setData=").append(filled[0]).append('\n');
+			maxPainted = Math.max(maxPainted, sample[3]);
+			assertTrue(sample[3] <= visible + 2, name + " " + phase + ": a redraw paints the visible rows only: " + report);
+			if (bounded) {
+				assertTrue(sample[0] > 0 && sample[0] <= nativeBound,
+						name + " " + phase + ": the GtkTreeView holds the visible rows plus overscan, not one row per logical row: " + report);
+			} else {
+				assertEquals(rows, sample[0], name + " " + phase + ": the control attaches every logical row: " + report);
+			}
+			assertTrue(sample[1] <= steps * nativeBound,
+					name + " " + phase + ": TableItems exist only for rows that were on screen: " + report);
+			switch (phase) {
+				case "jump" -> {
+					assertEquals(rows / 2, sample[4], name + ": jump top row");
+					jumpItem = virtualTable.getItem(rows / 2);
+				}
+				case "paging" -> assertTrue(sample[4] > rows / 2 + 4 * (visible / 2), name + ": paging advances the top row: " + report);
+				case "end" -> assertTrue(sample[4] >= rows - visible - 1 && sample[4] < rows, name + ": end top row: " + report);
+				default -> { }
+			}
+			assertEquals(0, virtualTable.getChildren().length, name + ": no child control in the table");
+			assertEquals(shellChildren + 1, shell.getChildren().length, name + ": no other control in the shell");
+			assertEquals(shells, shell.getDisplay().getShells().length, name + ": no extra shell");
+		}
+		assertTrue(maxPainted > 0, name + ": the frames painted rows: " + report);
+		assertSame(jumpItem, virtualTable.getItem(rows / 2), name + ": item identity is kept across the window changes");
+		assertEquals("row " + (rows - 1), virtualTable.getItem(rows - 1).getText());
+		virtualTable.dispose();
+	}
+	System.out.print(report);
+}
+
+@Test
+public void test_virtualGtkBoundedTableAsksOnlyVisibleRowsWhenTheFocusRowScrollsAway() throws Exception {
+	if (!isGtk3()) return;
+	int rows = 200_000;
+	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.MULTI | SWT.V_SCROLL, "true");
+	requireBoundedGtkView(virtualTable);
+	virtualTable.setBounds(0, 0, 360, 220);
+	int[] filled = {0};
+	virtualTable.addListener(SWT.SetData, event -> {
+		filled[0]++;
+		((TableItem) event.item).setText("row " + event.index);
+	});
+	virtualTable.setItemCount(rows);
+	shell.setSize(400, 280);
+	shell.open();
+	virtualTable.setSelection(5); // the focus row, which every following window leaves out
+	SwtTestUtil.processEvents(200, null);
+	int itemHeight = Math.max(1, virtualTable.getItemHeight());
+	int visible = (virtualTable.getClientArea().height + itemHeight - 1) / itemHeight;
+	StringBuilder report = new StringBuilder();
+	int window = visible + 2 * 8 + 2;
+	for (int top : new int[] {1_000, 50_000, 50_000 + visible, 120_000, rows - 1}) {
+		int asked = filled[0], items = virtualFacadeCount(virtualTable);
+		virtualTable.setTopIndex(top);
+		/* the window change itself, before any paint: only the row given to gtk_tree_view_set_cursor is asked */
+		int replaceAsked = filled[0] - asked, replaceItems = virtualFacadeCount(virtualTable) - items;
+		SwtTestUtil.processEvents(200, null);
+		asked = filled[0] - asked;
+		items = virtualFacadeCount(virtualTable) - items;
+		report.append("VIRTUAL-TABLE-FOCUS-AWAY top=").append(virtualTable.getTopIndex()).append(" visible=").append(visible)
+				.append(" replaceSetData=").append(replaceAsked).append(" replaceItems=").append(replaceItems)
+				.append(" setData=").append(asked).append(" newItems=").append(items).append(" nativeRows=")
+				.append(attachedGtkTableRows(virtualTable)).append('\n');
+		assertTrue(replaceAsked <= 2 && replaceItems <= 2,
+				"replacing the window with the focus row away asks GTK's cursor row only, not the attached window: " + report);
+		/* GTK may construct facades for its overscan and the stand-in cursor,
+		 * but SetData must only be sent for visible logical rows, plus at most
+		 * one cursor request and the partial row at each edge. Do not count
+		 * overscan as visible just because it is attached to the native model. */
+		assertTrue(asked <= visible + 4,
+				"the opt-in bounded viewport must not ask SetData for overscan rows: " + report);
+		assertTrue(items <= window, "resident facades stay inside the bounded native window: " + report);
+	}
+	assertArrayEquals(new int[] {5}, virtualTable.getSelectionIndices());
+	assertEquals("row 5", virtualTable.getItem(5).getText());
+	System.out.print(report);
+}
+
+@Test
+public void test_virtualGtkBoundedTableKeepsItsSelectionWhenFocusArrivesAwayFromIt() throws Exception {
+	if (!isGtk3()) return;
+	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.SINGLE | SWT.V_SCROLL, "true");
+	requireBoundedGtkView(virtualTable);
+	virtualTable.setBounds(0, 0, 360, 220);
+	virtualTable.setItemCount(200_000);
+	shell.setSize(400, 280);
+	shell.open();
+	virtualTable.setSelection(5);
+	SwtTestUtil.processEvents(200, null);
+	virtualTable.setTopIndex(150_000);
+	SwtTestUtil.processEvents(200, null);
+	List<Integer> selected = new ArrayList<>();
+	virtualTable.addListener(SWT.Selection, event -> selected.add(virtualTable.indexOf((TableItem) event.item)));
+	table.setFocus();
+	SwtTestUtil.processEvents(100, null);
+	virtualTable.setFocus();
+	SwtTestUtil.processEvents(200, null);
+	assertArrayEquals(new int[] {5}, virtualTable.getSelectionIndices(),
+			"taking focus away from the selected row must not select another row");
+	assertEquals(List.of(), selected, "taking focus is not a user selection");
+	assertEquals(150_000, virtualTable.getTopIndex());
+	assertEquals(5, virtualTable.indexOf(virtualTable.getSelection()[0]));
+}
+
+@Test
+public void test_virtualGtkBoundedTableReportsProgrammaticScrollOnItsVerticalBar() throws Exception {
+	if (!isGtk3()) return;
+	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.V_SCROLL, "true");
+	requireBoundedGtkView(virtualTable);
+	virtualTable.setBounds(0, 0, 360, 220);
+	virtualTable.setItemCount(200_000);
+	shell.setSize(400, 280);
+	shell.open();
+	SwtTestUtil.processEvents(200, null);
+	ScrollBar bar = virtualTable.getVerticalBar();
+	int[] events = {0};
+	bar.addListener(SWT.Selection, event -> events[0]++);
+	virtualTable.setTopIndex(100_000);
+	SwtTestUtil.processEvents(200, null);
+	assertEquals(100_000, virtualTable.getTopIndex());
+	assertTrue(events[0] > 0, "the vertical bar reports a programmatic scroll, as GTK's own adjustment does");
+	assertTrue(bar.getSelection() >= 100_000L * Math.max(1, virtualTable.getItemHeight()) - bar.getThumb());
+	int page = bar.getPageIncrement();
+	assertTrue(page > 0 && page < bar.getThumb(), "GTK's page step is nine tenths of the page: " + page + " of " + bar.getThumb());
+}
+
+@Test
+public void test_virtualGtkBoundedTableKeyboardAndSelectionFollowGtkRules() throws Exception {
+	if (!isGtk3()) return;
+	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL | SWT.MULTI | SWT.V_SCROLL, "true");
+	requireBoundedGtkView(virtualTable);
+	virtualTable.setBounds(0, 0, 360, 220);
+	virtualTable.setItemCount(200_000);
+	Class<?> gdk = Class.forName("org.eclipse.swt.internal.gtk.GDK");
+	Method navigate = Table.class.getDeclaredMethod("virtualNavigate", int.class, int.class);
+	navigate.setAccessible(true);
+	int up = gdk.getField("GDK_Up").getInt(null), down = gdk.getField("GDK_Down").getInt(null);
+	int shiftMask = gdk.getField("GDK_SHIFT_MASK").getInt(null);
+	virtualTable.setSelection(0);
+	virtualTable.select(new int[] {3, 7});
+	navigate.invoke(virtualTable, up, 0);
+	assertArrayEquals(new int[] {0, 3, 7}, virtualTable.getSelectionIndices(),
+			"Up on the first row changes nothing, as GtkTreeView only rings the bell");
+	/* gtk_tree_selection_select_path moves the anchor: Shift+Down extends from the row selected last */
+	virtualTable.setSelection(5);
+	virtualTable.select(10);
+	navigate.invoke(virtualTable, down, shiftMask);
+	assertArrayEquals(new int[] {6, 7, 8, 9, 10}, virtualTable.getSelectionIndices());
+	virtualTable.selectAll();
+	assertFalse(virtualTable.isSelected(-1), "an index out of range is not selected");
+	assertFalse(virtualTable.isSelected(200_000), "an index out of range is not selected");
+	assertFalse(virtualTable.isSelected(Integer.MAX_VALUE), "an index out of range is not selected");
+	assertTrue(virtualTable.isSelected(199_999));
+}
+
+@Test
+public void test_virtualGtkBoundedTableLeavesTheWidgetTableWhenDisposed() throws Exception {
+	if (!isGtk3()) return;
+	Table virtualTable = newGtkViewportTable(SWT.VIRTUAL, "true");
+	requireBoundedGtkView(virtualTable);
+	virtualTable.setItemCount(1_000);
+	org.eclipse.swt.widgets.Display display = shell.getDisplay();
+	virtualTable.dispose();
+	for (org.eclipse.swt.widgets.Widget registered : getWidgetTable(display)) {
+		assertFalse(registered == virtualTable, "a disposed bounded table keeps no native handle in the display's widget table");
 	}
 }
 
@@ -2936,6 +3297,8 @@ public void test_clear$I_resetsOnlyTheGivenRows() {
 		}
 		table.getItem(0).setImageIndent(2);
 		table.getItem(5).setImageIndent(2);
+		/* setImageIndent is deprecated as "not supported on most platforms"; GTK keeps no indent (getImageIndent reads 0) */
+		assumeTrue(table.getItem(0).getImageIndent() == 2, "this platform does not support the image indent");
 		table.setBounds(0, 0, 200, 300);
 		shell.open();
 		/* paint now: the native rows are asked for their data, which is what clear resets */
