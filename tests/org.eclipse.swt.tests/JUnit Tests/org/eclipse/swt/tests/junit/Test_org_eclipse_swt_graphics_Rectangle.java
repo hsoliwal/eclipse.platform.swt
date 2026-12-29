@@ -214,6 +214,35 @@ public void test_intersectionLorg_eclipse_swt_graphics_Rectangle() {
 }
 
 @Test
+public void test_edgesBeyondIntegerMaximum() {
+	int max = Integer.MAX_VALUE;
+	Rectangle outer = new Rectangle(max - 4, max - 5, 8, 10);
+	Rectangle inner = new Rectangle(max - 2, max - 3, 1, 2);
+	assertTrue(outer.contains(max, max));
+	assertTrue(outer.contains(new Point(max - 1, max)));
+	assertTrue(outer.intersects(inner));
+	assertTrue(inner.intersects(outer));
+	assertEquals(inner, outer.intersection(inner));
+	assertEquals(outer, inner.union(outer));
+
+	Rectangle copy = outer.clone();
+	copy.intersect(inner);
+	assertEquals(inner, copy);
+	copy.add(outer);
+	assertEquals(outer, copy);
+}
+
+@Test
+public void test_extremeEdgesStayExclusive() {
+	int max = Integer.MAX_VALUE;
+	Rectangle r = new Rectangle(max - 1, -2, 3, 2);
+	assertFalse(r.contains(max, 0));
+	assertFalse(r.intersects(max, 0, 1, 1));
+	assertFalse(r.intersects(Integer.MIN_VALUE, -1, 1, 1));
+	assertEquals(new Rectangle(max, -1, 2, 1), r.intersection(new Rectangle(max, -1, 4, 4)));
+}
+
+@Test
 public void test_intersectsIIII() {
 	Rectangle r1 = new Rectangle(1, 2, 3, 4);
 	Rectangle r2 = new Rectangle(2, 3, 7, 8);

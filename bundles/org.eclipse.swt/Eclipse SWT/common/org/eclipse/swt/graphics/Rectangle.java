@@ -111,13 +111,9 @@ public void add (Rectangle rect) {
     }
 	int left = x < rect.x ? x : rect.x;
 	int top = y < rect.y ? y : rect.y;
-	int lhs = x + width;
-	int rhs = rect.x + rect.width;
-	int right = lhs > rhs ? lhs : rhs;
-	lhs = y + height;
-	rhs = rect.y + rect.height;
-	int bottom = lhs > rhs ? lhs : rhs;
-	x = left;  y = top;  width = right - left;  height = bottom - top;
+	long right = Math.max((long) x + width, (long) rect.x + rect.width);
+	long bottom = Math.max((long) y + height, (long) rect.y + rect.height);
+	x = left;  y = top;  width = (int) (right - left);  height = (int) (bottom - top);
 }
 
 /**
@@ -130,7 +126,7 @@ public void add (Rectangle rect) {
  * @return <code>true</code> if the rectangle contains the point and <code>false</code> otherwise
  */
 public boolean contains (int x, int y) {
-	return (x >= this.x) && (y >= this.y) && x < (this.x + width) && y < (this.y + height);
+	return (x >= this.x) && (y >= this.y) && x < (long) this.x + width && y < (long) this.y + height;
 }
 
 /**
@@ -213,16 +209,12 @@ public void intersect (Rectangle rect) {
     }
 	int left = x > rect.x ? x : rect.x;
 	int top = y > rect.y ? y : rect.y;
-	int lhs = x + width;
-	int rhs = rect.x + rect.width;
-	int right = lhs < rhs ? lhs : rhs;
-	lhs = y + height;
-	rhs = rect.y + rect.height;
-	int bottom = lhs < rhs ? lhs : rhs;
+	long right = Math.min((long) x + width, (long) rect.x + rect.width);
+	long bottom = Math.min((long) y + height, (long) rect.y + rect.height);
 	x = right < left ? 0 : left;
 	y = bottom < top ? 0 : top;
-	width = right < left ? 0 : right - left;
-	height = bottom < top ? 0 : bottom - top;
+	width = right < left ? 0 : (int) (right - left);
+	height = bottom < top ? 0 : (int) (bottom - top);
 }
 
 /**
@@ -249,17 +241,13 @@ public Rectangle intersection (Rectangle rect) {
     }
 	int left = x > rect.x ? x : rect.x;
 	int top = y > rect.y ? y : rect.y;
-	int lhs = x + width;
-	int rhs = rect.x + rect.width;
-	int right = lhs < rhs ? lhs : rhs;
-	lhs = y + height;
-	rhs = rect.y + rect.height;
-	int bottom = lhs < rhs ? lhs : rhs;
+	long right = Math.min((long) x + width, (long) rect.x + rect.width);
+	long bottom = Math.min((long) y + height, (long) rect.y + rect.height);
 	return new Rectangle (
 		right < left ? 0 : left,
 		bottom < top ? 0 : top,
-		right < left ? 0 : right - left,
-		bottom < top ? 0 : bottom - top);
+		right < left ? 0 : (int) (right - left),
+		bottom < top ? 0 : (int) (bottom - top));
 }
 
 /**
@@ -287,8 +275,8 @@ public Rectangle intersection (Rectangle rect) {
  * @since 3.0
  */
 public boolean intersects (int x, int y, int width, int height) {
-	return (x < this.x + this.width) && (y < this.y + this.height) &&
-		(x + width > this.x) && (y + height > this.y);
+	return (x < (long) this.x + this.width) && (y < (long) this.y + this.height) &&
+		((long) x + width > this.x) && ((long) y + height > this.y);
 }
 
 /**
@@ -367,13 +355,9 @@ public Rectangle union (Rectangle rect) {
     }
 	int left = x < rect.x ? x : rect.x;
 	int top = y < rect.y ? y : rect.y;
-	int lhs = x + width;
-	int rhs = rect.x + rect.width;
-	int right = lhs > rhs ? lhs : rhs;
-	lhs = y + height;
-	rhs = rect.y + rect.height;
-	int bottom = lhs > rhs ? lhs : rhs;
-	return new Rectangle (left, top, right - left, bottom - top);
+	long right = Math.max((long) x + width, (long) rect.x + rect.width);
+	long bottom = Math.max((long) y + height, (long) rect.y + rect.height);
+	return new Rectangle (left, top, (int) (right - left), (int) (bottom - top));
 }
 
 /**
