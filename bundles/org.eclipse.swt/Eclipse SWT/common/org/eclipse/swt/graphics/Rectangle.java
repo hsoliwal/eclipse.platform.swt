@@ -540,7 +540,22 @@ public static final class WithMonitor extends Rectangle.OfFloat {
 
 	private static final long serialVersionUID = 5041911840525116925L;
 
-	private final Monitor monitor;
+	// Preserve the original stream descriptor for instances with no monitor.
+	@Serial
+	private static final ObjectStreamField[] serialPersistentFields = {
+		new ObjectStreamField("monitor", Monitor.class)
+	};
+
+	private final transient Monitor monitor;
+
+	/** Never discard a live display context or persist a native monitor handle. */
+	@Serial
+	private Object writeReplace() throws ObjectStreamException {
+		if (monitor != null) {
+			throw new NotSerializableException(Monitor.class.getName());
+		}
+		return this;
+	}
 
 	/**
 	 * Constructs a new Rectangle.WithMonitor

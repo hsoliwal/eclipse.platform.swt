@@ -18,8 +18,14 @@ import static org.eclipse.swt.tests.junit.SwtTestUtil.assertSWTProblem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Point;
@@ -32,6 +38,20 @@ import org.junit.jupiter.api.Test;
  * @see org.eclipse.swt.graphics.Rectangle
  */
 public class Test_org_eclipse_swt_graphics_Rectangle {
+
+@Test
+public void test_serializeWithoutMonitor() throws Exception {
+	var original = new Rectangle.WithMonitor(3, -4, 20, 16, null);
+	var bytes = new ByteArrayOutputStream();
+	try (var output = new ObjectOutputStream(bytes)) {
+		output.writeObject(original);
+	}
+	try (var input = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+		var copy = (Rectangle.WithMonitor) input.readObject();
+		assertEquals(original, copy);
+		assertNull(copy.getMonitor());
+	}
+}
 
 @Test
 public void test_ConstructorIIII() {
