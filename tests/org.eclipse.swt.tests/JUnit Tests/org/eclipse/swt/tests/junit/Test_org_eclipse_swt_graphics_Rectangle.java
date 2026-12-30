@@ -26,6 +26,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.ObjectStreamClass;
+import java.lang.reflect.Modifier;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Point;
@@ -38,6 +40,16 @@ import org.junit.jupiter.api.Test;
  * @see org.eclipse.swt.graphics.Rectangle
  */
 public class Test_org_eclipse_swt_graphics_Rectangle {
+
+@Test
+public void test_monitorStreamFieldIsBound() throws NoSuchFieldException {
+	var type = Rectangle.WithMonitor.class;
+	var field = type.getDeclaredField("monitor");
+	var streamField = ObjectStreamClass.lookup(type).getField("monitor");
+	assertNotNull(streamField);
+	assertEquals(field.getType(), streamField.getType());
+	assertFalse(Modifier.isTransient(field.getModifiers()));
+}
 
 @Test
 public void test_serializeWithoutMonitor() throws Exception {
