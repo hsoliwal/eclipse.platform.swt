@@ -422,6 +422,10 @@ This invariant governs implementation and documentation; it does not supersede s
 
 <!-- SYNEXIA-LDD-DEBUG-CONSOLIDATION-20261225 -->
 **Consolidation-first debug and repair (2026-12-25; SYNEXIA-LDD-1).** Applies to every project and module, including bugs, docs, requirements, proposals, tests and process changes. Before new work, reconcile the local source, history, tests, recipes and catalogues; reuse/configure/bridge the qualified owner first. Fork or build only for a documented gap with compatibility and license checks. Scaffold only missing behavior; a reached stub stays unimplemented and blocks the affected callers and ancestor scopes, not unrelated passing scopes. Use the project's existing tracing/test facilities to capture a bounded, redacted, source-pinned observation at the first failing boundary. A log localizes the problem; an independent red/green test verifies the fix. Preserve local gates and contracts, replan if source or relevant dependency edges drift, and remove debug-only instrumentation before admission. Prefer an existing small Maven goal where applicable. Use deterministic M3/MOP CPU extraction/summarization first; use bounded CpuLLM only for typed residue. Deposit only permitted evidence; a policy update does not establish execution or release qualification.
+**LDD debugging and regression loop (2026-12-25).** Apply the same FLLDCIM/MOP/M3 traversal to bugs, enhancements, documentation, proposals, SDK glue and the development tools themselves. Begin with a pinned reproducible observation or a typed unresolved requirement. Record the expected outcome, actual outcome and failure fingerprint. Use the existing logger, debugger, test harness or build-log owner to place bounded, redacted diagnostic probes at the project, module, file, method and relevant atom boundaries. Follow actual callers, callees and dependencies and refine the smallest scope that distinguishes the same failure from success. Keep working behavior intact; stubs are only for missing behavior or isolated test doubles, and a reached unfinished stub fails explicitly. Retain the original failure and trace, compare the recipe-emitted candidate against the same stimulus and acceptance oracle, then re-run affected behavior, caller closure and parent gates bottom-up. Use existing MOP/M3 deterministic tools and extractive or hierarchical CPULLM summaries before sending typed residuals to a model. Debug text, assertions and summaries are observations, not independent verification. Preserve append-only receipts and counterexamples, record unobserved paths and unrun gates, and deposit authorized evidence in canonical Synexia, GitHub and Drive. Every nested agent instruction inherits this rule; repository-local stricter rules still apply.
+
+**FAQ-Driven Development (M3-FAQDD).** Carry each work question as a stable, source-bound FAQ requirement with its answer or explicit unknown, observable acceptance and counterexamples, owning scope, dependencies, current test and evidence references. Reconcile the FAQ and documentation with execution facts from the same LDD traversal. Independent acceptance evidence is required at every affected boundary.
+
 <!-- END SYNEXIA-LDD-INVARIANT-1 -->
 
 
@@ -443,3 +447,31 @@ Applies to every task, repository, project and agent, including a natural-langua
 
 Canonical owner: Synexia, SYNEXIA-MOP-STUB-LOG-FILL-1, LDD extension dated 2026-12-24. This portable rule is binding even when private canonical files are inaccessible.
 <!-- SYNEXIA-LDD-2026-12-24:END -->
+
+<!-- MOP-CONTRACT-BASE-CONCRETE-2026-12-27-1:BEGIN -->
+## Owner invariant — Interface / abstract base / concrete implementation (2026-12-27)
+
+For every software unit, including existing or new implementation, bug fixes,
+tests, tools and recipes, explicitly account for the **contract/interface**,
+**shared abstract implementation** and **concrete implementation**, in that
+scaffolding order where each is necessary. Reuse existing owners first.
+Record each role's owner or a justified absent, inapplicable, refused or
+unresolved disposition. Use language-native equivalents; do not manufacture
+empty interfaces, wrappers, bases or fake implementations.
+
+Apply LDD (contract first, shared behavior second, concrete behavior last),
+MOP/M3 atomization and patternization, recipe-first and independent gates.
+A pass gets one contract-sealed implementation slot. Preserve existing
+inheritance, public API/ABI, behavior, reflection, serialization, dispatch,
+native contracts, resource ownership and all stronger local requirements.
+Composition is preferable where inheritance is incompatible. Inventory and
+qualify existing code before any transformation; policy is not proof of
+conversion or execution.
+
+Canonical owner: SYNEXIA-UNIVERSAL-API-ATOM-PATTERN-EVOLUTION-1, owner addendum
+2026-12-27 ([canonical policy](https://github.com/hsoliwal/com.synexia/blob/develop/docs/M3-SCALE/invariants/SYNEXIA-UNIVERSAL-API-ATOM-PATTERN-EVOLUTION-1.md)).
+Reuse the existing M3InterfaceAbstractBaseRecipe and class/API evolution
+owners in Synexia; public product repositories receive only qualified
+postimages and policy pointers. Canonical rollout tracker:
+https://github.com/hsoliwal/com.synexia/issues/21625.
+<!-- MOP-CONTRACT-BASE-CONCRETE-2026-12-27-1:END -->
