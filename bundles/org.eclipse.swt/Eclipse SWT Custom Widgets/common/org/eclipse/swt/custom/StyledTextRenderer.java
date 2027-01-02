@@ -768,6 +768,93 @@ private void drawLineBackground(int lineIndex, TextLayout layout, int lineHeight
 	}
 }
 
+/** Cocoa already keeps the syntax colors of selected text. */
+private boolean keepsSyntaxColorsInSelection() {
+	return !"cocoa".equals(SWT.getPlatform());
+}
+
+/** Whether the widget styles its text, as a code editor does. */
+private boolean hasStyles() {
+	return styleCount > 0 || styledText.isListening(ST.LineGetStyle);
+}
+
+/** Draws the selected ranges with their own styles on the selection background, tinting syntax colors that would not read against it. */
+private void drawSelectionKeepingSyntaxColors(TextLayout layout, int lineOffset, int lineLength, int paintX, int paintY, GC gc, int[] selectionRanges, Color selectionFg, Color selectionBg, int baseFlags, Color widgetForeground) {
+	List<Object[]> original = new ArrayList<>();
+	boolean lastLineSelection = false;
+	for (int i = 0; i < selectionRanges.length; i += 2) {
+		int x = selectionRanges[i] - lineOffset;
+		int y = selectionRanges[i + 1] - lineOffset;
+		if (x == y || x > lineLength || y < 0) {
+			continue; // empty, or not on this line
+		}
+		lastLineSelection = lineLength < y;
+		int end = Math.min(lineLength, y);
+		int runStart = Math.max(0, x);
+		while (runStart < end) {
+			TextStyle style = layout.getStyle(runStart);
+			int runEnd = runStart + 1;
+			while (runEnd < end && layout.getStyle(runEnd) == style) {
+				runEnd++;
+			}
+			original.add(new Object[] { style, runStart, runEnd });
+			TextStyle selected = style == null ? new TextStyle() : new TextStyle(style);
+			selected.background = selectionBg;
+			boolean plain = style == null || style.foreground == null || style.foreground.getRGB().equals(widgetForeground.getRGB());
+			selected.foreground = plain ? selectionFg : tint(style.foreground, selectionFg, selectionBg);
+			layout.setStyle(selected, runStart, runEnd - 1);
+			runStart = runEnd;
+		}
+	}
+	layout.draw(gc, paintX, paintY);
+	for (Object[] run : original) {
+		layout.setStyle((TextStyle) run[0], (int) run[1], (int) run[2] - 1);
+	}
+	if (lastLineSelection) {
+		Rectangle lineBounds = layout.getLineBounds(layout.getLineCount() - 1);
+		int width = (baseFlags & SWT.FULL_SELECTION) != 0 ? styledText.clientAreaWidth : lineBounds.height / 3;
+		gc.setBackground(selectionBg);
+		gc.fillRectangle(paintX + lineBounds.x + lineBounds.width, paintY + lineBounds.y, width, lineBounds.height);
+	}
+}
+
+/** Blends the color toward the selection foreground until it reads against the selection background. */
+private Color tint(Color color, Color toward, Color background) {
+	RGB a = color.getRGB();
+	RGB b = toward.getRGB();
+	RGB bg = background.getRGB();
+	double target = Math.min(3, contrast(b, bg));
+	boolean lighterThanBackground = luminance(b) > luminance(bg);
+	for (int step = 0; step < 20; step++) {
+		RGB mixed = mix(b, a, step / 20.0);
+		// On a mid-tone background a color can pass the contrast test on the wrong side of it
+		if ((luminance(mixed) > luminance(bg)) == lighterThanBackground && contrast(mixed, bg) >= target) {
+			return new Color(mixed);
+		}
+	}
+	return toward;
+}
+
+/** Mixes the given share of the first color with the second. */
+private static RGB mix(RGB first, RGB second, double share) {
+	return new RGB((int) Math.round(first.red * share + second.red * (1 - share)), (int) Math.round(first.green * share + second.green * (1 - share)), (int) Math.round(first.blue * share + second.blue * (1 - share)));
+}
+
+private static double contrast(RGB c1, RGB c2) {
+	double l1 = luminance(c1);
+	double l2 = luminance(c2);
+	return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+private static double luminance(RGB c) {
+	return 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue);
+}
+
+private static double linear(int channel) {
+	double v = channel / 255.0;
+	return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
 private void drawLineForeground(int lineIndex, TextLayout layout, int layoutBits, int paintX, int paintY, GC gc, Color widgetForeground, int[] selectionRanges) {
 	int lineLength = layout.getText().length(); // the layout's text has the line's length (no line String)
 	int lineOffset = content.getOffsetAtLine(lineIndex);
@@ -788,6 +875,15 @@ private void drawLineForeground(int lineIndex, TextLayout layout, int layoutBits
 				selectionFg = styledText.getSelectionForeground();
 				selectionBg = styledText.getSelectionBackground();
 				baseFlags = (styledText.getStyle() & SWT.FULL_SELECTION) != 0 ? SWT.FULL_SELECTION : SWT.DELIMITER_SELECTION;
+				if (keepsSyntaxColorsInSelection()) {
+					if (styledText.selectionBackground == null && styledText.selectionForeground == null && hasStyles()) {
+						// The strong system highlight leaves no room for syntax colors; use a light tint of it, as code editors do
+						selectionBg = new Color(mix(selectionBg.getRGB(), styledText.getBackground().getRGB(), 0.3));
+						selectionFg = widgetForeground;
+					}
+					drawSelectionKeepingSyntaxColors(layout, lineOffset, lineLength, paintX, paintY, gc, selectionRanges, selectionFg, selectionBg, baseFlags, widgetForeground);
+					break;
+				}
 			}
 			int start = Math.max(0, x);
 			int end = Math.min(lineLength, y);
@@ -1751,6 +1847,7 @@ private TextLayout buildTextLayout(int lineIndex, int orientation, int width, in
 	int rangeStart = 0, styleCount = 0;
 	StyledTextEvent event = null;
 	if (styledText != null) {
+		if (styledText.checkUnicodeLineSeparators(line)) styledText.redraw();
 		event = styledText.getBidiSegments(lineOffset, line);
 		if (event != null) {
 			segments = event.segments;
@@ -2322,6 +2419,15 @@ void setStyleRanges (int[] newRanges, StyleRange[] newStyles) {
 		stylesSet = null;
 		hasLinks = false;
 		return;
+	}
+	// Unchanged lines can reuse their layouts without calling getStyleRange().
+	if (!hasLinks) {
+		for (StyleRange style : newStyles) {
+			if (style.underline && style.underlineStyle == SWT.UNDERLINE_LINK) {
+				hasLinks = true;
+				break;
+			}
+		}
 	}
 	if (newRanges == null && COMPACT_STYLES) {
 		newRanges = new int[newStyles.length << 1];

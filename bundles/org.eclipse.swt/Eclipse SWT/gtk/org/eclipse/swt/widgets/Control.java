@@ -80,6 +80,8 @@ public abstract class Control extends Widget implements Drawable {
 	Image backgroundImage;
 	Color backgroundColor;
 	int backgroundColorGeneration;
+	/* Time of the last key event the input method of a text control filtered, GTK4 only */
+	int imFilterTime;
 	Font font;
 	Region region;
 	long eventRegion;
@@ -93,6 +95,13 @@ public abstract class Control extends Widget implements Drawable {
 	Accessible accessible;
 	Control labelRelation;
 	String cssBackground, cssForeground = " ";
+	/**
+	 * GTK4 only: background color set on a CANVAS control, which SWT draws itself
+	 * (see Composite#snapshotBackground) instead of loading it as CSS.
+	 */
+	GdkRGBA canvasBackground;
+	/** GTK4 only: a redraw tick callback is queued, see #queueDrawAfterSnapshot. */
+	boolean redrawTickPending;
 	boolean drawRegion;
 	/**
 	 * Cache the NO_BACKGROUND flag as it gets removed automatically in
@@ -110,6 +119,8 @@ public abstract class Control extends Widget implements Drawable {
 	LinkedList <Event> dragDetectionQueue;
 	/* Press position of a drag that X11 detects from motion events instead of blocking the press */
 	Point motionDragStart;
+	/* Modifier state of the press that set motionDragStart */
+	int motionDragState;
 	/* The first, delayed MouseDown of dragDetectionQueue was sent before a MouseDoubleClick */
 	private boolean dragDetectionMouseDownSent;
 
@@ -1067,11 +1078,24 @@ public Rectangle getBounds () {
 	return getBoundsInPixels();
 }
 
+/*
+ * GTK 4 resets the allocation of a widget to 0x0 when it is hidden, also
+ * because of a zero size, and keeps it so after the widget is shown until
+ * the next layout. The parent SwtFixed still keeps the bounds that were
+ * set, so read those instead.
+ */
+void getTopHandleAllocation (GtkAllocation allocation) {
+	long topHandle = topHandle ();
+	GTK.gtk_widget_get_allocation (topHandle, allocation);
+	if (GTK.GTK4 && allocation.width == 0 && allocation.height == 0) {
+		OS.swt_fixed_get_child_allocation (topHandle, allocation);
+	}
+}
+
 Rectangle getBoundsInPixels () {
 	checkWidget();
-	long topHandle = topHandle ();
 	GtkAllocation allocation = new GtkAllocation ();
-	GTK.gtk_widget_get_allocation (topHandle, allocation);
+	getTopHandleAllocation (allocation);
 	int x = allocation.x;
 	int y = allocation.y;
 	int width = (state & ZERO_WIDTH) != 0 ? 0 : allocation.width;
@@ -1217,7 +1241,7 @@ int setBounds (int x, int y, int width, int height, boolean move, boolean resize
 	long topHandle = topHandle ();
 	boolean sendMove = move;
 	GtkAllocation allocation = new GtkAllocation ();
-	GTK.gtk_widget_get_allocation (topHandle, allocation);
+	getTopHandleAllocation (allocation);
 	if ((parent.style & SWT.MIRRORED) != 0) {
 		int clientWidth = parent.getClientWidth ();
 		int oldWidth = (state & ZERO_WIDTH) != 0 ? 0 : allocation.width;
@@ -1267,7 +1291,16 @@ int setBounds (int x, int y, int width, int height, boolean move, boolean resize
 			resizeHandle (newWidth, newHeight);
 		}
 	}
-	if (!sameOrigin || !sameExtent) {
+	/*
+	 * GTK cannot size a widget to 0x0, so a zero-sized widget is hidden instead,
+	 * see below. On GTK4, do not show such a widget to allocate it: it would stay
+	 * visible at its old size. GTK4 does not allocate a hidden widget, and the
+	 * parent keeps the position stored by moveHandle() and, unless it is 0x0, the
+	 * size stored by resizeHandle().
+	 */
+	boolean zeroSized = resize ? width == 0 || height == 0 : (state & (ZERO_WIDTH | ZERO_HEIGHT)) != 0;
+	boolean keepHidden = GTK.GTK4 && zeroSized && !GTK.gtk_widget_get_visible (topHandle);
+	if ((!sameOrigin || !sameExtent) && !keepHidden) {
 		/*
 		* Cause a size allocation this widget's topHandle.  Note that
 		* all calls to gtk_widget_size_allocate() must be preceded by
@@ -1398,9 +1431,8 @@ int setBounds (int x, int y, int width, int height, boolean move, boolean resize
  */
 public Point getLocation () {
 	checkWidget();
-	long topHandle = topHandle ();
 	GtkAllocation allocation = new GtkAllocation ();
-	GTK.gtk_widget_get_allocation (topHandle, allocation);
+	getTopHandleAllocation (allocation);
 	int x = allocation.x;
 	int y = allocation.y;
 	if ((parent.style & SWT.MIRRORED) != 0) {
@@ -1478,9 +1510,8 @@ public Point getSize () {
 
 Point getSizeInPixels () {
 	checkWidget();
-	long topHandle = topHandle ();
 	GtkAllocation allocation = new GtkAllocation ();
-	GTK.gtk_widget_get_allocation (topHandle, allocation);
+	getTopHandleAllocation (allocation);
 	int width = (state & ZERO_WIDTH) != 0 ? 0 : allocation.width;
 	int height = (state & ZERO_HEIGHT) != 0 ? 0 : allocation.height;
 	return new Point (width, height);
@@ -3051,6 +3082,20 @@ boolean dragDetect (int x, int y, boolean filter, boolean dragOnTimeout, boolean
 	}
 }
 
+/**
+ * Returns whether the input method of a text control should filter the key
+ * event. It must filter each event once: see Display.imShouldFilterKey.
+ * On GTK4 the time stamp check is kept, as key events there do not go through
+ * Display.eventProc, which ends the dispatch of a GTK3 event.
+ */
+boolean imShouldFilter (long event) {
+	if (!GTK.GTK4) return display.imShouldFilterKey (event);
+	int time = GDK.gdk_event_get_time (event);
+	if (time == imFilterTime) return false;
+	imFilterTime = time;
+	return true;
+}
+
 boolean sendMotionDrag (long event, int x, int y) {
 	Point start = motionDragStart;
 	int [] eventState = new int [1];
@@ -3061,7 +3106,8 @@ boolean sendMotionDrag (long event, int x, int y) {
 	}
 	if (!GTK3.gtk_drag_check_threshold (handle, start.x, start.y, x, y)) return false;
 	motionDragStart = null;
-	return sendDragEvent (1, eventState[0], start.x, start.y, false);
+	// report the state of the press, as the blocking detection does
+	return sendDragEvent (1, motionDragState, start.x, start.y, false);
 }
 
 boolean filterKey (long event) {
@@ -3275,6 +3321,9 @@ public Image getBackgroundImage () {
 GdkRGBA getContextBackgroundGdkRGBA () {
 	if ((state & BACKGROUND) == 0) {
 		return defaultBackground();
+	}
+	if (canvasBackground != null) {
+		return copyGdkRGBA(canvasBackground);
 	}
 	if (provider != 0) {
 		return display.gtk_css_parse_background (display.gtk_css_provider_to_string(provider), null);
@@ -4090,9 +4139,8 @@ long gtk3_button_press_event (long widget, long event, boolean sendMouseDown) {
                             result = 1;
                         }
 					}
-                    if (isDisposed()) {
-                        return 1;
-                    }
+					if (isDisposed ()) return 1;
+					if (motionDragStart != null) motionDragState = eventState[0];
 				}
 			}
 		}
@@ -4144,6 +4192,7 @@ long gtk3_button_press_event (long widget, long event, boolean sendMouseDown) {
 @Override
 long gtk3_button_release_event (long widget, long event) {
 	mouseDown = false;
+	motionDragStart = null;
 
 	double[] eventX = new double[1];
 	double[] eventY = new double[1];
@@ -4577,6 +4626,8 @@ void gtk4_focus_window_event(long handle, long event) {
 
 @Override
 long gtk_focus_out_event (long widget, long event) {
+	// a release that goes to another window, such as a dialog opened on press, must not leave the drag pending
+	motionDragStart = null;
 	// widget could be disposed at this point
 	if (handle != 0) imFocusOut ();
 	return 0;
@@ -4624,6 +4675,11 @@ boolean gtk4_key_press_event(long controller, int keyval, int keycode, int state
 long gtk3_key_press_event (long widget, long event) {
 	int [] eventKeyval = new int [1];
 	GDK.gdk_event_get_keyval(event, eventKeyval);
+	if (eventKeyval[0] == GDK.GDK_Escape && motionDragStart != null) {
+		// Escape cancels the pending drag, as the X11 detection loop that swallowed the key did
+		motionDragStart = null;
+		return 1;
+	}
 
 	if (!hasFocus ()) {
 		/*
@@ -4810,6 +4866,8 @@ long gtk3_motion_notify_event (long widget, long event) {
     if (containedInRegion(lastInput.x, lastInput.y)) {
         return 0;
     }
+
+	if (motionDragStart != null && (sendMotionDrag (event, (int) eventX[0], (int) eventY[0]) || isDisposed ())) return 1;
 
 	if (motionDragStart != null && (sendMotionDrag (event, (int) eventX[0], (int) eventY[0]) || isDisposed ())) return 1;
 
@@ -5620,6 +5678,15 @@ void releaseWidget () {
 		menu.dispose ();
 	}
 	menu = null;
+	if (GTK.GTK4) {
+		/*
+		 * showMenu() parents the popover to this control, and setMenu() leaves it there.
+		 * A menu that is not the control's any more must outlive it.
+		 */
+		for (Menu shownMenu : findShownMenus ()) {
+			if (!shownMenu.isDisposed ()) shownMenu.returnPopoverToShell ();
+		}
+	}
 	cursor = null;
 	toolTipText = null;
 	layoutData = null;
@@ -6155,8 +6222,46 @@ void setBackgroundGdkRGBA (long handle, GdkRGBA rgba) {
 		rgba.alpha = alpha / (float)255;
 	}
 
+	if (GTK.GTK4 && (state & CANVAS) != 0) {
+		/*
+		 * SWT draws the background of a CANVAS control as a color node. Loading
+		 * CSS instead would replace the GTK style of the control and its
+		 * descendants, which crashes GTK when it happens while GTK draws them,
+		 * e.g. from a Paint listener (GTK keeps an unreferenced style across the
+		 * snapshot of a widget).
+		 */
+		canvasBackground = (state & BACKGROUND) != 0 && rgba != null ? copyGdkRGBA(rgba) : null;
+		if (display.snapshotDepth > 0) {
+			queueDrawAfterSnapshot();
+		} else {
+			GTK.gtk_widget_queue_draw(handle);
+		}
+		return;
+	}
 	long context = GTK.gtk_widget_get_style_context(handle);
 	setBackgroundGdkRGBA(context, handle, rgba);
+}
+
+/**
+ * GTK4 only: queues a redraw of the control and of the children that inherit
+ * its background while GTK draws them. GTK ignores a queue_draw of a widget it
+ * is drawing and clears the widget's redraw flag afterwards, so let the frame
+ * clock queue it at the start of the next frame. The redraw of the handle also
+ * covers its ancestors, e.g. the fixedHandle.
+ */
+void queueDrawAfterSnapshot() {
+	if (redrawTickPending) return;
+	redrawTickPending = true;
+	GTK4.gtk_widget_add_tick_callback(handle, display.redrawTickProc, 0, 0);
+}
+
+static GdkRGBA copyGdkRGBA(GdkRGBA rgba) {
+	GdkRGBA copy = new GdkRGBA();
+	copy.red = rgba.red;
+	copy.green = rgba.green;
+	copy.blue = rgba.blue;
+	copy.alpha = rgba.alpha;
+	return copy;
 }
 /**
  * Sets the receiver's background image to the image specified
@@ -6798,7 +6903,7 @@ boolean setParentInPart (Composite parent) {
 	GTK.gtk_widget_realize (parent.handle);
 	long topHandle = topHandle ();
 	GtkAllocation allocation = new GtkAllocation ();
-	GTK.gtk_widget_get_allocation (topHandle, allocation);
+	getTopHandleAllocation (allocation);
 	int x = allocation.x;
 	int y = allocation.y;
 	int width = (state & ZERO_WIDTH) != 0 ? 0 : allocation.width;
@@ -7396,6 +7501,15 @@ void setWidgetBackground  () {
         setBackgroundGdkRGBA(fixedHandle, rgba);
     }
 	setBackgroundGdkRGBA (handle, rgba);
+}
+
+/** GTK4 only: returns the menus whose popover is a child of this control, see showMenu(). */
+private ArrayList<Menu> findShownMenus () {
+	ArrayList<Menu> menus = new ArrayList<> ();
+	for (long child = GTK4.gtk_widget_get_first_child (topHandle ()); child != 0; child = GTK4.gtk_widget_get_next_sibling (child)) {
+		if (GTK4.GTK_IS_POPOVER_MENU (child) && display.getWidget (child) instanceof Menu shownMenu) menus.add (shownMenu);
+	}
+	return menus;
 }
 
 boolean showMenu (int x, int y) {

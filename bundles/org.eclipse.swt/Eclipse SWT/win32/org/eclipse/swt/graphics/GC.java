@@ -880,6 +880,9 @@ static void destroyGdipBrush(long brush) {
  */
 @Override
 void destroy() {
+	// A failed reapplication leaves the GC detached, i.e. without handle and data,
+	// but the application still disposes it in its ordinary finally block.
+	if (data == null) return;
 	boolean gdip = data.gdipGraphics != 0;
 	disposeGdip();
 	if (gdip && (data.style & SWT.MIRRORED) != 0) {
@@ -1490,26 +1493,27 @@ private class DrawScaledImageOperation extends ImageOperation {
 
 	@Override
 	void apply() {
-		draw(getImage(), destination.x, destination.y, destination.width, destination.height);
+		drawScaledImage(getImage(), destination);
 	}
+}
 
-	private void draw(Image image, int destX, int destY, int destWidth, int destHeight) {
-		int gcZoom = getZoom();
-		float transformationScale = calculateTransformationScale();
-		int scaledImageZoomWithTransform = Math.round(transformationScale * gcZoom);
-		Rectangle destPixels = Win32DPIUtils.pointToPixel(drawable, new Rectangle(destX , destY, destWidth , destHeight), gcZoom);
-		Rectangle destPixelsScaledWithTransform = Win32DPIUtils.pointToPixel(drawable, new Rectangle(destX , destY, destWidth , destHeight),
-				scaledImageZoomWithTransform);
+private void drawScaledImage(Image image, Rectangle destination) {
+	drawScaledImageInPixels(image, Win32DPIUtils.pointToPixel(drawable, destination, getZoom()));
+}
 
-		// In case there is a memGC for the image, a handle at proper zoom can be created by reapplying the GC operation
-		if (image.memGC != null) {
-			image.getHandle(getZoom(), data.nativeZoom);
-		}
-		image.executeOnImageHandleAtBestFittingSize(tempHandle -> {
-			drawImage(image, 0, 0, tempHandle.width(), tempHandle.height(), destPixels.x, destPixels.y,
-					destPixels.width, destPixels.height, false, tempHandle);
-		}, destPixelsScaledWithTransform.width, destPixelsScaledWithTransform.height);
+private void drawScaledImageInPixels(Image image, Rectangle destination) {
+	float transformationScale = calculateTransformationScale();
+	int widthWithTransform = Math.round(transformationScale * destination.width);
+	int heightWithTransform = Math.round(transformationScale * destination.height);
+
+	// In case there is a memGC for the image, a handle at proper zoom can be created by reapplying the GC operation
+	if (image.memGC != null) {
+		image.getHandle(getZoom(), data.nativeZoom);
 	}
+	image.executeOnImageHandleAtBestFittingSize(tempHandle -> {
+		drawImage(image, 0, 0, tempHandle.width(), tempHandle.height(), destination.x, destination.y,
+				destination.width, destination.height, false, tempHandle);
+	}, widthWithTransform, heightWithTransform);
 }
 
 private class DrawImageToImageOperation extends ImageOperation {
@@ -1784,29 +1788,36 @@ private void drawBitmap(Image srcImage, ImageHandle imageHandle, int srcX, int s
 			srcWidth == destWidth && destWidth == imgWidth &&
 			srcHeight == destHeight && destHeight == imgHeight;
 	}
-	boolean mustRestore = false;
+	long hMemGCBitmap = 0;
 	GC memGC = srcImage.memGC;
 	if (memGC != null && !memGC.isDisposed()) {
 		memGC.flush();
-		mustRestore = true;
 		GCData data = memGC.data;
 		if (data.hNullBitmap != 0) {
-			OS.SelectObject(memGC.handle, data.hNullBitmap);
-			data.hNullBitmap = 0;
+			// Remember the bitmap the memory GC draws into: that one has to go back
+			// into its device context, which need not be the one drawn from here.
+			long takenOutBitmap = OS.SelectObject(memGC.handle, data.hNullBitmap);
+			if (takenOutBitmap != 0) {
+				hMemGCBitmap = takenOutBitmap;
+				data.hNullBitmap = 0;
+			}
 		}
 	}
 	boolean isDib = bm.bmBits != 0;
 	int depth = bm.bmPlanes * bm.bmBitsPixel;
-	if (isDib && depth == 32) {
-		drawBitmapAlpha(handle, srcX, srcY, srcWidth, srcHeight, destX, destY, destWidth, destHeight, simple);
-	} else if (imageHandle.transparentPixel() != -1) {
-		drawBitmapTransparent(imageHandle, srcX, srcY, srcWidth, srcHeight, destX, destY, destWidth, destHeight, simple, bm, imgWidth, imgHeight);
-	} else {
-		drawBitmapColor(handle, srcX, srcY, srcWidth, srcHeight, destX, destY, destWidth, destHeight, simple);
-	}
-	if (mustRestore) {
-		long hOldBitmap = OS.SelectObject(memGC.handle, handle);
-		memGC.data.hNullBitmap = hOldBitmap;
+	try {
+		if (isDib && depth == 32) {
+			drawBitmapAlpha(handle, srcX, srcY, srcWidth, srcHeight, destX, destY, destWidth, destHeight, simple);
+		} else if (imageHandle.transparentPixel() != -1) {
+			drawBitmapTransparent(imageHandle, srcX, srcY, srcWidth, srcHeight, destX, destY, destWidth, destHeight, simple, bm, imgWidth, imgHeight);
+		} else {
+			drawBitmapColor(handle, srcX, srcY, srcWidth, srcHeight, destX, destY, destWidth, destHeight, simple);
+		}
+	} finally {
+		// give the bitmap back once the drawing is over, successful or not
+		if (hMemGCBitmap != 0) {
+			memGC.data.hNullBitmap = OS.SelectObject(memGC.handle, hMemGCBitmap);
+		}
 	}
 }
 
@@ -3620,15 +3631,13 @@ private class FillGradientRectangleOperation extends FillRectangleOperation {
 	@Override
 	void apply() {
 		Rectangle rect = Win32DPIUtils.pointToPixel(drawable, rectangle, getZoom());
-		fillGradientRectangleInPixels(rect.x, rect.y, rect.width, rect.height, vertical, getZoom());
+		fillGradientRectangleInPixels(rect.x, rect.y, rect.width, rect.height, vertical);
 	}
 }
 
-private void fillGradientRectangleInPixels(int x, int y, int width, int height, boolean vertical, int zoom) {
+private void fillGradientRectangleInPixels(int x, int y, int width, int height, boolean vertical) {
 	if (data.planeDraw != -1 && GCPlanes.divertGradient(this, x, y, width, height, vertical)) return;
-    if (width == 0 || height == 0) {
-        return;
-    }
+	if (width == 0 || height == 0) return;
 
 	RGB backgroundRGB, foregroundRGB;
 	backgroundRGB = getBackground().getRGB();
@@ -3723,9 +3732,44 @@ private void fillGradientRectangleInPixels(int x, int y, int width, int height, 
 
 	final int depth = OS.GetDeviceCaps(handle, OS.BITSPIXEL);
 	final int bitResolution = (depth >= 24) ? 8 : (depth >= 15) ? 5 : 0;
-	ImageData.fillGradientRectangle(this, data.device,
-		x, y, width, height, vertical, fromRGB, toRGB,
-		bitResolution, bitResolution, bitResolution, zoom);
+	fillGradientRectangleWithBandsInPixels(x, y, width, height, vertical, fromRGB, toRGB, bitResolution);
+}
+
+/**
+ * Paints a gradient as a series of tiled bands, for devices whose gradient fill cannot be used.
+ */
+private void fillGradientRectangleWithBandsInPixels(int x, int y, int width, int height, boolean vertical, RGB fromRGB, RGB toRGB, int bitResolution) {
+	// the band is the tile the gradient is painted from, so it is smaller than the size asked for
+	ImageDataAtSizeProvider bandProvider = (bandWidth, bandHeight) -> ImageData.createGradientBand(bandWidth,
+			bandHeight, vertical, fromRGB, toRGB, bitResolution, bitResolution, bitResolution);
+	// the tiling depends on the band the device needs, which the image only derives when it is drawn
+	ImageData band = bandProvider.getImageData(width, height);
+	Image bandImage = new Image(data.device, bandProvider);
+	try {
+		if (band.width == 1 || band.height == 1) {
+			drawGradientBandInPixels(bandImage, x, y, width, height);
+		} else if (vertical) {
+			for (int dx = 0; dx < width; dx += band.width) {
+				drawGradientBandInPixels(bandImage, dx + x, y, Math.min(width - dx, band.width), band.height);
+			}
+		} else {
+			for (int dy = 0; dy < height; dy += band.height) {
+				drawGradientBandInPixels(bandImage, x, dy + y, band.width, Math.min(height - dy, band.height));
+			}
+		}
+	} finally {
+		bandImage.dispose();
+	}
+}
+
+/**
+ * Draws one band of a gradient. The drawing is part of the enclosing gradient operation, which
+ * recreates its bands whenever it is applied, so it is not recorded as an operation of its own.
+ * The band keeps the pixel bounds the gradient fill computed, so that neither a gap nor an
+ * overlap can arise from converting them to points and back.
+ */
+private void drawGradientBandInPixels(Image bandImage, int x, int y, int width, int height) {
+	drawScaledImageInPixels(bandImage, new Rectangle(x, y, width, height));
 }
 
 /**
@@ -5322,7 +5366,7 @@ private abstract class PatternOperation extends Operation {
 	protected Pattern getPattern() {
 		if (pattern != null && pattern.isDisposed()) {
 			// recreate locally managed pattern if the original was disposed
-			pattern = pattern.copy();
+			pattern = new Pattern(pattern.getPatternData());
 			registerForDisposal(pattern);
 		}
 		return pattern;
@@ -6506,7 +6550,14 @@ void reapplyTo(Drawable drawable, ImageHandle imageHandle) {
 	destroy();
 	GCData newData = new GCData();
 	originalData.copyTo(newData);
-	createGcHandle(drawable, newData, imageHandle);
+	try {
+		createGcHandle(drawable, newData, imageHandle);
+	} finally {
+		// Neither originalData nor the replay's drawable carries the flag, so it is set
+		// here: after the operations are applied, which must not extend the list the
+		// replay walks, and also when one of them fails, so a later zoom can replay again.
+		newData.reapplicable = true;
+	}
 }
 
 /**

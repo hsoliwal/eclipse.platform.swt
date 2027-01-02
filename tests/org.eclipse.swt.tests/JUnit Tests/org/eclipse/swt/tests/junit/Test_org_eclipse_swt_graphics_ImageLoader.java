@@ -39,7 +39,6 @@ import org.eclipse.swt.graphics.PaletteData;
 import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.internal.DPIUtil.ElementAtZoom;
 import org.eclipse.swt.internal.NativeImageLoader;
-import org.eclipse.swt.widgets.Display;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -158,62 +157,57 @@ public void test_saveLjava_lang_StringI() {
  */
 @Test
 public void test_bug547529() {
-	Display display = Display.getDefault();
-	try {
-		int imageWidth = 8;
-		int imageHeight = 8;
-		int imageDepth;
-		/*
-		 * Native ImageLoader on GTK uses GdkPixbuf, which only supports
-		 * 3/4 channels with 8 bits per channel. Since we use the alpha channel
-		 * in all cases, ImageData loaded by GdkPixbuf will be 32 bit color depth.
-		 * Furthermore, loaded images will result have direct PaletteData with RGB masks, since
-		 * there is no way to determine indexed PaletteData info.
-		 *
-		 *  Because of this, adjust the image depth for this test case accordingly.
-		 */
-		if (SwtTestUtil.isGTK) {
-			imageDepth = 32;
-		} else {
-			imageDepth = 24;
-		}
-		int RED = 0xFF0000;
-		int GREEN = 0x00FF00;
-		int BLUE = 0x0000FF;
-		PaletteData palette = new PaletteData(RED, GREEN, BLUE);
-		ImageData imageData = new ImageData(imageWidth, imageHeight, imageDepth, palette);
-		int w = imageWidth / 2;
-		int h = imageHeight / 2;
-
-		for (int y = 0; y < imageHeight; ++y) {
-			for (int x = 0; x < imageWidth; ++x) {
-				int color = 0x000000;
-				if (x < w && y < h) {
-					color = RED;
-				} else if (x < w && y >= h) {
-					color = GREEN;
-				} else if (x >= w && y < h) {
-					color = BLUE;
-				}
-				imageData.setPixel(x, y, color);
-			}
-		}
-
-		ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-		ImageLoader saver = new ImageLoader();
-		saver.data = new ImageData[] { imageData };
-		saver.save(outputStream, SWT.IMAGE_PNG);
-		byte[] savedBytes = imageData.data;
-		ByteArrayInputStream inputStream = new ByteArrayInputStream(outputStream.toByteArray());
-		ImageLoader loader = new ImageLoader();
-		loader.load(inputStream);
-		ImageData[] loadedData = loader.data;
-		assertEquals(1, loadedData.length);
-		byte[] loadedBytes = loadedData[0].data;
-		assertArrayEquals(savedBytes, loadedBytes);
-	} finally {
-		display.dispose();
+	int imageWidth = 8;
+	int imageHeight = 8;
+	int imageDepth;
+	/*
+	 * Native ImageLoader on GTK uses GdkPixbuf, which only supports
+	 * 3/4 channels with 8 bits per channel. Since we use the alpha channel
+	 * in all cases, ImageData loaded by GdkPixbuf will be 32 bit color depth.
+	 * Furthermore, loaded images will result have direct PaletteData with RGB masks, since
+	 * there is no way to determine indexed PaletteData info.
+	 *
+	 *  Because of this, adjust the image depth for this test case accordingly.
+	 */
+	if (SwtTestUtil.isGTK) {
+		imageDepth = 32;
+	} else {
+		imageDepth = 24;
 	}
+	int RED = 0xFF0000;
+	int GREEN = 0x00FF00;
+	int BLUE = 0x0000FF;
+	PaletteData palette = new PaletteData(RED, GREEN, BLUE);
+	ImageData imageData = new ImageData(imageWidth, imageHeight, imageDepth, palette);
+	int w = imageWidth / 2;
+	int h = imageHeight / 2;
+
+	for (int y = 0; y < imageHeight; ++y) {
+		for (int x = 0; x < imageWidth; ++x) {
+			int color = 0x000000;
+			if (x < w && y < h) {
+				color = RED;
+			} else if (x < w && y >= h) {
+				color = GREEN;
+			} else if (x >= w && y < h) {
+				color = BLUE;
+			}
+			imageData.setPixel(x, y, color);
+		}
+	}
+
+	ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+	ImageLoader saver = new ImageLoader();
+	saver.data = new ImageData[] { imageData };
+	saver.save(outputStream, SWT.IMAGE_PNG);
+	byte[] savedBytes = imageData.data;
+	ByteArrayInputStream inputStream = new ByteArrayInputStream(outputStream.toByteArray());
+	ImageLoader loader = new ImageLoader();
+	loader.load(inputStream);
+	ImageData[] loadedData = loader.data;
+	assertEquals(1, loadedData.length);
+	byte[] loadedBytes = loadedData[0].data;
+	assertArrayEquals(savedBytes, loadedBytes);
 }
 
 /**
@@ -324,6 +318,117 @@ private static void assertPaddedScanlinesRoundTrip(int format, boolean alpha) {
 			}
 		}
 	}
+}
+
+@Test
+public void test_loadLzwTiff() throws IOException {
+	assertRedBlueHalves(loadImageData("lzw_16x16.tif"));
+	assertRedBlueHalves(loadImageData("lzw_predictor_16x16.tif"));
+	// long enough for 12 bit codes and a clear code
+	ImageData lzw = loadImageData("pattern_64x48_lzw.tif");
+	ImageData uncompressed = loadImageData("pattern_64x48.tif");
+	for (int y = 0; y < uncompressed.height; y++) {
+		for (int x = 0; x < uncompressed.width; x++) {
+			assertEquals(uncompressed.palette.getRGB(uncompressed.getPixel(x, y)), lzw.palette.getRGB(lzw.getPixel(x, y)),
+					"pixel " + x + "," + y);
+		}
+	}
+}
+
+@Test
+public void test_loadDeflateTiff() throws IOException {
+	assertRedBlueHalves(loadImageData("deflate_16x16.tif"));
+}
+
+private ImageData loadImageData(String resource) throws IOException {
+	try (InputStream in = getClass().getResourceAsStream(resource)) {
+		assertNotNull(in, "Test resource " + resource + " not found");
+		return new ImageData(in);
+	}
+}
+
+private static void assertRedBlueHalves(ImageData data) {
+	assertEquals(16, data.width);
+	assertEquals(16, data.height);
+	for (int y : new int[] { 1, 14 }) {
+		assertEquals(new RGB(255, 0, 0), data.palette.getRGB(data.getPixel(2, y)), "left pixel in row " + y);
+		assertEquals(new RGB(0, 0, 255), data.palette.getRGB(data.getPixel(13, y)), "right pixel in row " + y);
+	}
+}
+
+@Test
+public void test_decodeBaselineJpeg() throws IOException {
+	assertRedBlueHalves(loadImageData("baseline_16x16.jpg"), 40);
+}
+
+@Test
+public void test_decodeProgressiveJpeg() throws IOException {
+	assertRedBlueHalves(loadImageData("progressive_16x16.jpg"), 40);
+}
+
+@Test
+public void test_decodeInterlacedPng() throws IOException {
+	assertRedBlueHalves(loadImageData("interlaced_16x16.png"));
+}
+
+@Test
+public void test_encodeJpegRoundTrip() throws IOException {
+	ImageLoader saver = new ImageLoader();
+	saver.data = new ImageData[] { loadImageData("interlaced_16x16.png") };
+	ByteArrayOutputStream out = new ByteArrayOutputStream();
+	saver.save(out, SWT.IMAGE_JPEG);
+	assertRedBlueHalves(new ImageData(new ByteArrayInputStream(out.toByteArray())), 40);
+}
+
+/**
+ * Saving a 24 bit image whose rows are padded (width * 3 is not a multiple of 4)
+ * must honor bytesPerLine, otherwise the saved image comes out sheared.
+ */
+@Test
+public void test_saveOddWidth24BitImageRoundTrip() {
+	PaletteData palette = new PaletteData(0xFF0000, 0x00FF00, 0x0000FF);
+	for (int width : new int[] { 1, 2, 3, 5, 7, 1399 }) {
+		int height = 5;
+		ImageData imageData = new ImageData(width, height, 24, palette);
+		for (int y = 0; y < height; y++) {
+			for (int x = 0; x < width; x++) {
+				imageData.setPixel(x, y, pixelValue(x, y));
+			}
+		}
+		for (int format : new int[] { SWT.IMAGE_PNG, SWT.IMAGE_BMP }) {
+			ImageLoader saver = new ImageLoader();
+			saver.data = new ImageData[] { imageData };
+			ByteArrayOutputStream out = new ByteArrayOutputStream();
+			saver.save(out, format);
+			ImageData loaded = new ImageData(new ByteArrayInputStream(out.toByteArray()));
+			assertEquals(width, loaded.width);
+			assertEquals(height, loaded.height);
+			for (int y = 0; y < height; y++) {
+				for (int x = 0; x < width; x++) {
+					assertEquals(palette.getRGB(pixelValue(x, y)), loaded.palette.getRGB(loaded.getPixel(x, y)),
+							"Wrong pixel at " + x + "," + y + " for width " + width + " and format " + format);
+				}
+			}
+		}
+	}
+}
+
+private static int pixelValue(int x, int y) {
+	return ((x * 37) & 0xFF) << 16 | ((y * 53) & 0xFF) << 8 | ((x + y * 11) & 0xFF);
+}
+
+private static void assertRedBlueHalves(ImageData data, int tolerance) {
+	assertEquals(16, data.width);
+	assertEquals(16, data.height);
+	for (int y : new int[] { 1, 14 }) {
+		assertNear(new RGB(255, 0, 0), data.palette.getRGB(data.getPixel(2, y)), tolerance);
+		assertNear(new RGB(0, 0, 255), data.palette.getRGB(data.getPixel(13, y)), tolerance);
+	}
+}
+
+private static void assertNear(RGB expected, RGB actual, int tolerance) {
+	assertTrue(Math.abs(expected.red - actual.red) <= tolerance && Math.abs(expected.green - actual.green) <= tolerance
+			&& Math.abs(expected.blue - actual.blue) <= tolerance, "Expected " + expected + " but was " + actual);
 }
 
 /* custom */

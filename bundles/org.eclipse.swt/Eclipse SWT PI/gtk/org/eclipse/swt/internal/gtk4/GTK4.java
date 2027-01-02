@@ -21,6 +21,8 @@ import org.eclipse.swt.internal.gtk.*;
 public class GTK4 {
 
 	public static final int GTK_POPOVER_MENU_NESTED = 1 << 0;
+	public static final int GTK4_ICON_LOOKUP_NONE = 0;
+	public static final int GTK4_ICON_LOOKUP_FORCE_REGULAR = 1;
 	public static final int GSK_MASK_MODE_ALPHA = 0;
 	public static final int GDK_GL_API_GL = 1 << 0;
 	public static final int GTK_SIZE_GROUP_HORIZONTAL = 1;
@@ -38,6 +40,10 @@ public class GTK4 {
 	public static final int GDK_ACTION_MOVE = 1 << 1;
 	public static final int GDK_ACTION_LINK = 1 << 2;
 	public static final int GDK_ACTION_ASK = 1 << 3;
+
+	public static final int GDK_TOPLEVEL_STATE_MINIMIZED = 1 << 0;
+	public static final int GDK_TOPLEVEL_STATE_MAXIMIZED = 1 << 1;
+	public static final int GDK_TOPLEVEL_STATE_FULLSCREEN = 1 << 3;
 
 	public static final int GTK_EVENT_SEQUENCE_NONE = 0;
 	public static final int GTK_EVENT_SEQUENCE_CLAIMED = 1;
@@ -600,15 +606,20 @@ public class GTK4 {
 	/** @param name cast=(const char *) */
 	public static final native long gtk_named_action_new(byte[] name);
 
-	/* GtkIconPaintable */
-	/** @param paintable cast=(GtkIconPaintable *) */
-	public static final native long gtk_icon_paintable_get_file(long paintable);
-
 	/* GtkText */
 	/** @param self cast=(GtkText *) */
 	public static final native long gtk_text_get_buffer(long self);
 	/** @param self cast=(GtkText *) */
 	public static final native void gtk_text_set_visibility(long self, boolean visible);
+	/** @param self cast=(GtkText *) */
+	public static final native boolean gtk_text_get_visibility(long self);
+	/**
+	 * @param self cast=(GtkText *)
+	 * @param ch cast=(gunichar)
+	 */
+	public static final native void gtk_text_set_invisible_char(long self, char ch);
+	/** @param self cast=(GtkText *) */
+	public static final native char gtk_text_get_invisible_char(long self);
 	/**
 	 * @param self cast=(GtkText *)
 	 * @param text cast=(const gchar *)
@@ -751,6 +762,13 @@ public class GTK4 {
 	 * @param snapshot cast=(GtkSnapshot *)
 	 */
 	public static final native void gtk_widget_snapshot_child(long widget, long child, long snapshot);
+	/**
+	 * @param widget cast=(GtkWidget *)
+	 * @param callback cast=(GtkTickCallback)
+	 * @param user_data cast=(gpointer)
+	 * @param notify cast=(GDestroyNotify)
+	 */
+	public static final native int gtk_widget_add_tick_callback(long widget, long callback, long user_data, long notify);
 	/**
 	 * @param src_widget cast=(GtkWidget *)
 	 * @param dest_widget cast=(GtkWidget *)
@@ -1303,6 +1321,15 @@ public class GTK4 {
 	 * @param height cast=(double)
 	 */
 	public static final native void gdk_paintable_snapshot(long paintable, long snapshot, int width, int height);
+	/**
+	 * @param paintable cast=(GtkSymbolicPaintable *)
+	 * @param snapshot cast=(GdkSnapshot *)
+	 * @param width cast=(double)
+	 * @param height cast=(double)
+	 * @param colors cast=(const GdkRGBA *),flags=no_out
+	 * @param n_colors cast=(gsize)
+	 */
+	public static final native void gtk_symbolic_paintable_snapshot_symbolic(long paintable, long snapshot, int width, int height, GdkRGBA colors, long n_colors);
 	/** @param paintable cast=(GdkPaintable *) */
 	public static final native int gdk_paintable_get_intrinsic_width(long paintable);
 	/** @param paintable cast=(GdkPaintable *) */

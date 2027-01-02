@@ -136,7 +136,6 @@
 /* X Structures */
 #define NO_XExposeEvent
 #define NO_XEvent
-#define NO_XFocusChangeEvent
 #define NO_X_1EVENT_1TYPE
 #define NO_X_1EVENT_1WINDOW
 
@@ -176,11 +175,8 @@
 #define NO_gtk_1socket_1new
 #define NO_memmove__JLorg_eclipse_swt_internal_gtk_XExposeEvent_2J
 #define NO_memmove__ILorg_eclipse_swt_internal_gtk_XExposeEvent_2I
-#define NO_memmove__ILorg_eclipse_swt_internal_gtk_XFocusChangeEvent_2I
 #define NO_memmove__Lorg_eclipse_swt_internal_gtk_XExposeEvent_2JJ
 #define NO_memmove__Lorg_eclipse_swt_internal_gtk_XExposeEvent_2II
-#define NO_memmove__Lorg_eclipse_swt_internal_gtk_XFocusChangeEvent_2JJ
-#define NO_memmove__Lorg_eclipse_swt_internal_gtk_XFocusChangeEvent_2II
 
 #endif
 
@@ -352,10 +348,6 @@
 
 // No GdkTexture on GTK3
 #define NO_gdk_1texture_1new_1for_1pixbuf
-#define NO_gdk_1texture_1new_1from_1file
-#define NO_gdk_1pixbuf_1get_1from_1texture
-#define NO_gdk_1texture_1new_1from_1file__J_3J
-#define NO_gdk_1texture_1new_1from_1file___3B_3J
 
 // GdkEvent functions which do not exist on GTK3
 #define NO_gdk_1focus_1event_1get_1in
@@ -384,9 +376,13 @@
 // SWTFixed changes
 #define NO_swt_1fixed_1add
 #define NO_swt_1fixed_1remove
+#define NO_swt_1fixed_1get_1child_1allocation
 
 // No GdkPaintable on GTK3
 #define NO_swt_1scaled_1paintable_1new
+
+// The rows of a GtkTreeView have no lines between them on GTK3
+#define NO_swt_1tree_1view_1snap_1rows
 
 #endif
 

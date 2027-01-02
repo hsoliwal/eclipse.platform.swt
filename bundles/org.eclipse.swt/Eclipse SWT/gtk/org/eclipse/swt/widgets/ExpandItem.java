@@ -299,9 +299,16 @@ long gtk3_button_press_event (long widget, long event) {
 }
 
 @Override
+long gtk_focus_in_event (long widget, long event) {
+	if (!parent.itemFocusMove) parent.sendFocusEvent (SWT.FocusIn);
+	return 0;
+}
+
+@Override
 long gtk_focus_out_event (long widget, long event) {
 	GTK.gtk_widget_set_can_focus (handle, false);
 	parent.lastFocus = this;
+	if (!parent.itemFocusMove) parent.sendFocusEvent (SWT.FocusOut);
 	return 0;
 }
 
@@ -344,6 +351,7 @@ void hookEvents () {
 
 		OS.g_signal_connect_closure_by_id (handle, display.signalIds [ENTER_NOTIFY_EVENT], 0, display.getClosure (ENTER_NOTIFY_EVENT), false);
 		OS.g_signal_connect_closure_by_id (handle, display.signalIds [BUTTON_PRESS_EVENT], 0, display.getClosure (BUTTON_PRESS_EVENT), false);
+		OS.g_signal_connect_closure_by_id (handle, display.signalIds [FOCUS_IN_EVENT], 0, display.getClosure (FOCUS_IN_EVENT), false);
 		OS.g_signal_connect_closure_by_id (handle, display.signalIds [FOCUS_OUT_EVENT], 0, display.getClosure (FOCUS_OUT_EVENT), false);
 	}
 }
@@ -496,11 +504,24 @@ boolean setFocus () {
         return false;
     }
 	GTK.gtk_widget_set_can_focus (handle, true);
-	GTK.gtk_widget_grab_focus (handle);
-    // widget could be disposed at this point
-    if (isDisposed()) {
-        return false;
-    }
+	/*
+	* Keep the bar in a local: a FocusIn or FocusOut listener can dispose
+	* this item during gtk_widget_grab_focus(), and releaseHandle() then
+	* clears parent.
+	*/
+	ExpandBar bar = parent;
+	boolean itemFocusMove = false;
+	for (int i = 0; i < bar.itemCount; i++) {
+		if (bar.items [i] != this && bar.items [i].hasFocus ()) itemFocusMove = true;
+	}
+	bar.itemFocusMove = itemFocusMove;
+	try {
+		GTK.gtk_widget_grab_focus (handle);
+	} finally {
+		bar.itemFocusMove = false;
+	}
+	// widget could be disposed at this point
+	if (isDisposed ()) return false;
 	boolean result = GTK.gtk_widget_is_focus (handle);
     if (!result) {
         GTK.gtk_widget_set_can_focus(handle, false);

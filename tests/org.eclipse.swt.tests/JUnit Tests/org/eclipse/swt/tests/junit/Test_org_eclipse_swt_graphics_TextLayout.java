@@ -21,13 +21,17 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.Arrays;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.Font;
+import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.ImageGcDrawer;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
@@ -57,9 +61,8 @@ public void test_getLevel() {
 //	assertEquals(0, layout.getLevel(4)); //bug in windows (uniscribe)
 	assertEquals(1, layout.getLevel(5));
 	assertEquals(1, layout.getLevel(6));
-    if (!SwtTestUtil.isWindows) {
-        assertEquals(2, layout.getLevel(7));
-    }  // skipping windows due to fix for bug 565526
+	if (!SwtTestUtil.isWindows)
+		assertEquals(2, layout.getLevel(7));  // skipping windows due to fix for bug 565526
 	assertEquals(0, layout.getLevel(9));
 	assertThrows(IllegalArgumentException.class, () -> layout.getLevel(-1));
 	assertThrows(IllegalArgumentException.class, () -> layout.getLevel(text.length() + 1));
@@ -218,14 +221,9 @@ public void test_getSegments() {
 
 @Test
 public void test_getSegmentsChars() {
-	if (SwtTestUtil.isCocoa || SwtTestUtil.isWindows) { // skipping windows due to fix for bug 565526
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_getSegmentsChars(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-		return;
-	}
+	// TODO Fix Cocoa failure.
+	assumeFalse(SwtTestUtil.isCocoa, "known failure on Cocoa");
+	assumeFalse(SwtTestUtil.isWindows, "fails on Windows since the fix for bug 565526");
 	TextLayout layout = new TextLayout(display);
 	String text = "ab\u05d0\u05d1.\u05d2cd";
 	int textLength = text.length();
@@ -313,15 +311,109 @@ public void test_getLineOffsets() {
 }
 
 @Test
-public void test_getLineIndex() {
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_getLineIndex(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
+public void test_getLineOffsetsOfLongWrappedText() {
+	TextLayout layout = new TextLayout(display);
+	try {
+		StringBuilder text = new StringBuilder();
+		for (int i = 0; i < 500; i++) {
+			text.append("w\u00e9rd \u20ac").append(i).append(' ');
 		}
-		return;
+		layout.setText(text.toString());
+		layout.setWidth(200);
+		int[] offsets = layout.getLineOffsets();
+		int lineCount = layout.getLineCount();
+		assertTrue(lineCount > 10, "text should wrap into many lines");
+		assertEquals(lineCount + 1, offsets.length);
+		assertEquals(0, offsets[0]);
+		assertEquals(text.length(), offsets[lineCount]);
+		for (int line = 0; line < lineCount; line++) {
+			assertTrue(offsets[line] < offsets[line + 1], "line " + line + " is empty");
+			assertEquals(line, layout.getLineIndex(offsets[line]), "start of line " + line);
+			assertEquals(line, layout.getLineIndex(offsets[line + 1] - 1), "end of line " + line);
+		}
+	} finally {
+		layout.dispose();
 	}
+}
+
+@Test
+public void test_unicodeSeparatorsBreakLines() {
+	TextLayout layout = new TextLayout(display);
+	try {
+		layout.setText("foo\u2028bar\u2029baz");
+		assertEquals(3, layout.getLineCount());
+		assertArrayEquals(new int[] {0, 4, 8, 11}, layout.getLineOffsets());
+		Point rowStart = layout.getLocation(4, false);
+		assertEquals(0, rowStart.x);
+		assertTrue(rowStart.y > 0);
+	} finally {
+		layout.dispose();
+	}
+}
+
+@Test
+public void test_unicodeSeparatorsIndent() {
+	TextLayout layout = new TextLayout(display);
+	try {
+		layout.setText("foo\u2028bar\u2029baz");
+		layout.setIndent(20);
+		layout.setWrapIndent(50);
+		assertEquals(20, layout.getLocation(0, false).x);
+		assertEquals(50, layout.getLocation(4, false).x, "U+2028 continues the paragraph.");
+		assertEquals(20, layout.getLocation(8, false).x, "U+2029 starts a new paragraph.");
+	} finally {
+		layout.dispose();
+	}
+}
+
+@Test
+public void test_getLocationAtEndIncludesVerticalIndent() {
+	TextLayout layout = new TextLayout(display);
+	try {
+		layout.setText("foo");
+		layout.setVerticalIndent(40);
+		assertEquals(layout.getLocation(0, false).y, layout.getLocation(3, false).y);
+	} finally {
+		layout.dispose();
+	}
+}
+
+@Test
+public void test_drawDelimiterSelectionAfterSupplementaryCharacters() {
+	assumeFalse(SwtTestUtil.isWindows, "Windows wraps the test text at a different offset");
+	String emoji = Character.toString(0x1F600);
+	String prefix = emoji.repeat(4) + " aaaaaaaa ";
+	TextLayout layout = new TextLayout(display);
+	Image image = new Image(display, 400, 200);
+	GC gc = new GC(image);
+	try {
+		layout.setText(prefix);
+		int width = layout.getBounds().width;
+		layout.setText(prefix + "bbbbbbbbbbbbbbbb");
+		layout.setWidth(width + 2);
+		assertArrayEquals(new int[] {0, prefix.length(), prefix.length() + 16}, layout.getLineOffsets());
+		gc.setBackground(display.getSystemColor(SWT.COLOR_WHITE));
+		gc.fillRectangle(image.getBounds());
+		Color selection = display.getSystemColor(SWT.COLOR_BLUE);
+		// The first line ends in a soft wrap, so delimiter selection must not paint past it
+		layout.draw(gc, 0, 0, prefix.length(), prefix.length() + 15, null, selection, SWT.DELIMITER_SELECTION);
+		Rectangle firstLine = layout.getLineBounds(0);
+		ImageData data = image.getImageData();
+		int row = firstLine.y + firstLine.height / 2;
+		for (int x = 0; x < data.width; x++) {
+			assertNotEquals(selection.getRGB(), data.palette.getRGB(data.getPixel(x, row)), "selection painted at x=" + x);
+		}
+	} finally {
+		gc.dispose();
+		image.dispose();
+		layout.dispose();
+	}
+}
+
+@Test
+public void test_getLineIndex() {
+	// TODO Fix Cocoa failure.
+	assumeFalse(SwtTestUtil.isCocoa, "known failure on Cocoa");
 	TextLayout layout = new TextLayout(display);
 	String text = "0123456\n890123\n";
 	layout.setText(text);
@@ -340,14 +432,8 @@ public void test_getLineIndex() {
 
 @Test
 public void test_getLineBounds() {
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_getLineBonds(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-		return;
-	}
+	// TODO Fix Cocoa failure.
+	assumeFalse(SwtTestUtil.isCocoa, "known failure on Cocoa");
 	TextLayout layout = new TextLayout(display);
 	String text = "0123456\n890123\n";
 	layout.setText(text);
@@ -604,14 +690,8 @@ public void test_getText() {
 
 @Test
 public void test_getLocation() {
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_getLocation(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-		return;
-	}
+	// TODO Fix Cocoa failure.
+	assumeFalse(SwtTestUtil.isCocoa, "known failure on Cocoa");
 	TextLayout layout = new TextLayout(display);
 	String text = "AB\u05E9\u05E0";
 	layout.setText(text);
@@ -628,14 +708,8 @@ public void test_getLocation() {
 
 @Test
 public void test_getNextOffset() {
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_getNextOffset(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-		return;
-	}
+	// TODO Fix Cocoa failure.
+	assumeFalse(SwtTestUtil.isCocoa, "known failure on Cocoa");
 	TextLayout layout = new TextLayout(display);
 	String text;
 	int offset;
@@ -741,13 +815,8 @@ public void test_getNextOffset() {
 
 @Test
 public void test_getNextOffset2() {
-	if (SwtTestUtil.isGTK||SwtTestUtil.isCocoa) {
-		//TODO Fix GTK and Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out.println("Excluded test_getNextOffset2(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout)");
-		}
-		return;
-	}
+	// TODO Fix GTK and Cocoa failure.
+	assumeFalse(SwtTestUtil.isGTK || SwtTestUtil.isCocoa, "known failure on GTK and Cocoa");
 	//Text thai cluster separate so it can be excluded
 	//for gtk, testing machine (rhel4) is too old to
 	//support thai.
@@ -792,14 +861,6 @@ public void test_getLineSpacing() {
 
 @Test
 public void test_getOffset() {
-	boolean isCocoa = SwtTestUtil.isCocoa;
-	if (isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Partially excluded test_getOffset(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-	}
 	TextLayout layout = new TextLayout(display);
 	String text = "AB \u05E9\u05E0 CD\nHello";
 	layout.setText(text);
@@ -860,9 +921,7 @@ public void test_getOffset() {
 	assertEquals(1, trailing[0]);
 	point = layout.getLocation(4, true);
 	assertEquals(2, layout.getOffset(point.x - 1, 0, trailing));
-    if (!isCocoa) {
-        assertEquals(1, trailing[0]);
-    }
+	assertEquals(1, trailing[0]);
 	point = layout.getLocation(4, false);
 	assertEquals(3, layout.getOffset(point.x + 1, 0, trailing));
 	assertEquals(1, trailing[0]);
@@ -899,14 +958,8 @@ public void test_getTabs() {
 
 @Test
 public void test_getTextDirection() {
-	if (!SwtTestUtil.isWindows) {
-		// TODO Fix GTK and Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_getTextDirection(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-		return;
-	}
+	// TODO Fix GTK and Cocoa failure.
+	assumeTrue(SwtTestUtil.isWindows, "known failure on GTK and Cocoa");
 	int[] styles = {SWT.LEFT_TO_RIGHT, SWT.RIGHT_TO_LEFT, SWT.NONE, -1};
 	int n = styles.length;
 	int prevDirection = SWT.NONE;
@@ -915,9 +968,7 @@ public void test_getTextDirection() {
 		int orientation = styles[i];
 		if (orientation != -1) {
 			layout.setOrientation(orientation);
-            if (orientation != 0) {
-                prevDirection = orientation;
-            }
+			if (orientation != 0) prevDirection = orientation;
 		}
 		for (int j = n - 1; j >= 0; j--) {
 			int direction = styles[j];
@@ -994,15 +1045,12 @@ public void test_bug568740_multilineTextStyle() {
 		assertFalse(SwtTestUtil.hasPixel(image, display.getSystemColor(SWT.COLOR_DARK_GREEN), searchRangeUnder));
 		assertTrue(SwtTestUtil.hasPixel(image, display.getSystemColor(SWT.COLOR_GREEN), searchRangeUnder));
 	} finally {
-        if (layout != null) {
-            layout.dispose();
-        }
-        if (image != null) {
-            image.dispose();
-        }
-        if (font != null) {
-            font.dispose();
-        }
+		if (layout != null)
+			layout.dispose();
+		if (image != null)
+			image.dispose();
+		if (font != null)
+			font.dispose();
 	}
 }
 
@@ -1046,15 +1094,12 @@ private int[][] draw(String input, int antialias) {
 		return SwtTestUtil.getAllPixels(image);
 
 	} finally {
-        if (layout != null) {
-            layout.dispose();
-        }
-        if (image != null) {
-            image.dispose();
-        }
-        if (font != null) {
-            font.dispose();
-        }
+		if (layout != null)
+			layout.dispose();
+		if (image != null)
+			image.dispose();
+		if (font != null)
+			font.dispose();
 	}
 }
 
@@ -1127,16 +1172,9 @@ private void check(String input, int repeat) {
  */
 @Test
 public void test_bug23406_longLines() {
-	if (!SwtTestUtil.isWindows) {
-		// TODO This test was written for the platform specific parts of TextLayout and
-		// on Linux (and possibly mac)
-		// the size of images needed to run the tests causes failures.
-		if (SwtTestUtil.verbose) {
-			System.out.println(
-					"Excluded test_bug23406_longLines(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-		return;
-	}
+	// TODO This test was written for the platform specific parts of TextLayout and
+	// on Linux (and possibly mac) the size of images needed to run the tests causes failures.
+	assumeTrue(SwtTestUtil.isWindows, "tests the Windows specific parts of TextLayout");
 
 	// These first two checks really test the test works fine and
 	// should pass with or without the fix to Bug 23406
@@ -1160,16 +1198,9 @@ public void test_bug23406_longLines() {
 
 @Test
 public void test_Bug579335_win32_StyledText_LongLine() {
-	if (!SwtTestUtil.isWindows) {
-		// TODO This test was written for the platform specific parts of TextLayout and
-		// on Linux (and possibly mac)
-		// the size of images needed to run the tests causes failures.
-		if (SwtTestUtil.verbose) {
-			System.out.println(
-					"Excluded test_Bug579335_win32_StyledText_LongLine(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_graphics_TextLayout).");
-		}
-		return;
-	}
+	// TODO This test was written for the platform specific parts of TextLayout and
+	// on Linux (and possibly mac) the size of images needed to run the tests causes failures.
+	assumeTrue(SwtTestUtil.isWindows, "tests the Windows specific parts of TextLayout");
 
 	Font font = null;
 	Image image = null;
@@ -1214,15 +1245,12 @@ public void test_Bug579335_win32_StyledText_LongLine() {
 //		 SwtTestUtil.debugDisplayImage(image);
 	} finally {
 
-        if (layout != null) {
-            layout.dispose();
-        }
-        if (image != null) {
-            image.dispose();
-        }
-        if (font != null) {
-            font.dispose();
-        }
+		if (layout != null)
+			layout.dispose();
+		if (image != null)
+			image.dispose();
+		if (font != null)
+			font.dispose();
 	}
 }
 

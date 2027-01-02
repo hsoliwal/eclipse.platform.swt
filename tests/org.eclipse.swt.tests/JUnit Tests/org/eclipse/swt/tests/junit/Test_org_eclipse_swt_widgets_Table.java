@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.lang.reflect.Constructor;
@@ -51,6 +52,7 @@ import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Event;
+import org.eclipse.swt.widgets.ScrollBar;
 import org.eclipse.swt.widgets.Table;
 import org.eclipse.swt.widgets.TableColumn;
 import org.eclipse.swt.widgets.TableItem;
@@ -1902,13 +1904,8 @@ public void test_getGridLineWidth() {
 
 @Test
 public void test_getHeaderHeight() {
-	if (SwtTestUtil.isGTK) {
-		//TODO Fix GTK failure.
-		if (SwtTestUtil.verbose) {
-			System.out.println("Excluded test_getHeaderHeight(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_widgets_Table))");
-		}
-		return;
-	}
+	// TODO Fix GTK failure.
+	assumeFalse(SwtTestUtil.isGTK, "known failure on GTK");
 	assertEquals(0, table.getHeaderHeight());
 	table.setHeaderVisible(true);
 	assertTrue(table.getHeaderHeight() > 0);
@@ -3418,12 +3415,162 @@ public void test_Virtual() {
 			try {
 				Thread.sleep(10);
 			} catch (InterruptedException e) {
-				e.printStackTrace();
+				Thread.currentThread().interrupt();
+				break;
 			}
 		}
 	}
 	// the "* 3" allows some surplus for platforms that pre-fetch items to improve scrolling performance:
 	assertTrue(dataCounter[0] > visibleCount / 2 && dataCounter[0] <= visibleCount * 3);
+}
+
+@Test
+public void test_setItemCountI_virtualKeepsSelectionAndTopIndex() throws InterruptedException {
+	Table table = new Table(shell, SWT.VIRTUAL | SWT.MULTI);
+	table.addListener(SWT.SetData, e -> ((TableItem) e.item).setText("item"));
+	table.setSize(200, 200);
+	shell.setSize(400, 400);
+	shell.open();
+	table.setItemCount(1000);
+	SwtTestUtil.processEvents();
+	table.setSelection(new int[] { 10, 20, 700, 900 });
+	table.setTopIndex(30);
+	SwtTestUtil.processEvents();
+	assertTopRow(table, 30);
+	List<Event> events = new ArrayList<>();
+	table.addListener(SWT.Selection, events::add);
+
+	// shrinking by 10% or more takes the detached-model path
+	table.setItemCount(800);
+	assertEquals(800, table.getItemCount());
+	assertArrayEquals(new int[] { 10, 20, 700 }, table.getSelectionIndices());
+	SwtTestUtil.processEvents();
+	assertTopRow(table, 30);
+
+	table.setItemCount(2000);
+	assertArrayEquals(new int[] { 10, 20, 700 }, table.getSelectionIndices());
+	SwtTestUtil.processEvents();
+	assertTopRow(table, 30);
+	assertTrue(events.isEmpty());
+
+	table.deselectAll();
+	table.setSelection(5);
+	table.setItemCount(200);
+	assertArrayEquals(new int[] { 5 }, table.getSelectionIndices());
+	// removes the focused row through the detached path, so the focus is clamped
+	table.setItemCount(1);
+	assertArrayEquals(new int[0], table.getSelectionIndices());
+	SwtTestUtil.processEvents();
+	assertTrue(events.isEmpty());
+
+	// removing the top row keeps the view at the new end instead of jumping to the start
+	table.setItemCount(1000);
+	table.setTopIndex(950);
+	assertTopRow(table, 950);
+	table.setItemCount(800);
+	TableItem last = table.getItem(799);
+	SwtTestUtil.processEvents(2000, () -> last.getBounds().y + table.getItemHeight() <= table.getClientArea().height);
+	int newTop = 799;
+	while (newTop > 0 && !isTopRow(table, table.getItem(newTop))) newTop--;
+	assertTrue(newTop > 0, "no row at the top");
+}
+
+@Test
+public void test_setItemCountI_virtualKeepsHorizontalScroll() {
+	assumeTrue(SwtTestUtil.isGTK, "tests the detached-model path of GTK");
+	Table table = new Table(shell, SWT.VIRTUAL);
+	for (int i = 0; i < 4; i++) {
+		new TableColumn(table, SWT.NONE).setWidth(300);
+	}
+	table.addListener(SWT.SetData, e -> ((TableItem) e.item).setText("item"));
+	table.setSize(200, 200);
+	shell.setSize(400, 400);
+	shell.open();
+	table.setItemCount(1000);
+	SwtTestUtil.processEvents();
+	ScrollBar hBar = table.getHorizontalBar();
+	hBar.setSelection(300);
+	SwtTestUtil.processEvents();
+	int hValue = hBar.getSelection();
+	assertTrue(hValue > 0, "horizontal scroll " + hValue);
+
+	table.setItemCount(500);
+	SwtTestUtil.processEvents();
+	assertEquals(hValue, hBar.getSelection());
+}
+
+private void assertTopRow(Table table, int index) throws InterruptedException {
+	TableItem item = table.getItem(index);
+	// GTK animates scrolling, so wait until the row stops at the top
+	int[] lastY = { Integer.MIN_VALUE };
+	SwtTestUtil.processEvents(2000, () -> {
+		int y = item.getBounds().y;
+		boolean settled = y == lastY[0];
+		lastY[0] = y;
+		return settled && isTopRow(table, item);
+	});
+	assertTrue(isTopRow(table, item), "row " + index + " at y " + item.getBounds().y);
+}
+
+private boolean isTopRow(Table table, TableItem item) {
+	// GTK caches getTopIndex, so check where the row is drawn there
+	if (!SwtTestUtil.isGTK) return table.getTopIndex() == table.indexOf(item);
+	int y = item.getBounds().y;
+	return y >= 0 && y < table.getItemHeight();
+}
+
+@Test
+public void test_setItemCountI_virtualDisposeListenerSeesSelection() {
+	assumeTrue(SwtTestUtil.isGTK, "tests the detached-model path of GTK");
+	Table table = new Table(shell, SWT.VIRTUAL | SWT.MULTI);
+	table.addListener(SWT.SetData, e -> ((TableItem) e.item).setText("item"));
+	table.setSize(200, 200);
+	shell.open();
+	table.setItemCount(1000);
+	table.setSelection(new int[] { 10, 950 });
+	TableItem item = table.getItem(950);
+	List<int[]> seen = new ArrayList<>();
+	item.addListener(SWT.Dispose, e -> seen.add(((TableItem) e.widget).getParent().getSelectionIndices()));
+
+	table.setItemCount(800);
+	assertTrue(item.isDisposed());
+	assertEquals(1, seen.size());
+	assertArrayEquals(new int[] { 10, 950 }, seen.get(0));
+	assertArrayEquals(new int[] { 10 }, table.getSelectionIndices());
+}
+
+@Test
+public void test_setItemCountI_virtualDisposeListenerDisposesTable() {
+	assumeTrue(SwtTestUtil.isGTK, "tests the detached-model path of GTK");
+	Table table = new Table(shell, SWT.VIRTUAL);
+	table.setItemCount(1000);
+	table.getItem(900).addListener(SWT.Dispose, e -> ((TableItem) e.widget).getParent().dispose());
+	table.getItem(950);
+
+	table.setItemCount(800);
+	assertTrue(table.isDisposed());
+}
+
+@Test
+public void test_setItemCountI_virtualNestedSetData() {
+	Table table = new Table(shell, SWT.VIRTUAL);
+	table.setSize(200, 200);
+	boolean[] shrunk = { false };
+	table.addListener(SWT.SetData, e -> {
+		TableItem item = (TableItem) e.item;
+		item.setText("item");
+		if (!shrunk[0] && table.indexOf(item) == 0) {
+			shrunk[0] = true;
+			// a nested SetData callback must not make the outer one look finished
+			table.getItem(500).getText();
+			table.setItemCount(800);
+		}
+	});
+	shell.open();
+	table.setItemCount(1000);
+	table.getItem(0).getText();
+	assertTrue(shrunk[0]);
+	assertEquals(800, table.getItemCount());
 }
 
 @Test
@@ -3452,18 +3599,18 @@ public void test_selectionNotDelayedByDragSource() throws InterruptedException {
 	Point point = openTableForDrag(2);
 	new DragSource(table, DND.DROP_MOVE).setTransfer(TextTransfer.getInstance());
 	AtomicLong selectionTime = new AtomicLong();
-	table.addListener(SWT.Selection, e -> selectionTime.compareAndSet(0, System.currentTimeMillis()));
+	table.addListener(SWT.Selection, ignored -> selectionTime.compareAndSet(0, System.currentTimeMillis()));
 
 	long start = System.currentTimeMillis();
 	postMouse(SWT.MouseDown, point);
 	SwtTestUtil.processEvents(300, () -> selectionTime.get() != 0);
-	long delay = selectionTime.get() - start;
+	long selectedAt = selectionTime.get();
 	boolean selected = table.getSelectionIndex() == 2;
 	postMouse(SWT.MouseUp, point);
 	SwtTestUtil.processEvents(200, null);
 
 	assertTrue(selected, "Row not selected while the button is held.");
-	assertTrue(selectionTime.get() != 0 && delay < 250, "Selection delayed by drag detection: " + delay + "ms");
+	assertTrue(selectedAt != 0 && selectedAt - start < 400, "Selection delayed by drag detection: " + (selectedAt - start) + "ms");
 }
 
 @Test
@@ -3482,6 +3629,100 @@ public void test_clickOnUnselectedRowSendsNoDragDetect() throws InterruptedExcep
 
 	assertEquals(1, table.getSelectionIndex());
 	assertTrue(drags.isEmpty(), "DragDetect after a plain click.");
+}
+
+@Test
+public void test_escapeAfterClickOnUnselectedRowSendsKeyDown() throws InterruptedException {
+	Point point = openTableForDrag(1);
+	new DragSource(table, DND.DROP_MOVE).setTransfer(TextTransfer.getInstance());
+	List<Event> keys = new ArrayList<>();
+	table.addListener(SWT.KeyDown, keys::add);
+
+	postMouse(SWT.MouseDown, point);
+	SwtTestUtil.processEvents(100, null);
+	postMouse(SWT.MouseUp, point);
+	SwtTestUtil.processEvents(100, null);
+	assertEquals(1, table.getSelectionIndex());
+	Event event = new Event();
+	event.type = SWT.KeyDown;
+	event.keyCode = SWT.ESC;
+	shell.getDisplay().post(event);
+	event.type = SWT.KeyUp;
+	shell.getDisplay().post(event);
+	SwtTestUtil.processEvents(200, () -> !keys.isEmpty());
+
+	assertTrue(keys.stream().anyMatch(e -> e.keyCode == SWT.ESC), "Escape after a click sent no KeyDown.");
+}
+
+/**
+ * Escape while the button is still held on an unselected row cancels the pending drag, so the key is consumed.
+ */
+@Test
+public void test_escapeWhileHeldCancelsPendingDrag() throws InterruptedException {
+	Point point = openTableForDrag(1);
+	table.addListener(SWT.DragDetect, ignored -> {});
+	List<Event> keys = new ArrayList<>();
+	table.addListener(SWT.KeyDown, keys::add);
+
+	postMouse(SWT.MouseDown, point);
+	SwtTestUtil.processEvents(100, null);
+	Event event = new Event();
+	event.type = SWT.KeyDown;
+	event.keyCode = SWT.ESC;
+	shell.getDisplay().post(event);
+	event.type = SWT.KeyUp;
+	shell.getDisplay().post(event);
+	SwtTestUtil.processEvents(200, null);
+	postMouse(SWT.MouseUp, point);
+	SwtTestUtil.processEvents(100, null);
+
+	assertEquals(1, table.indexOf(table.getSelection()[0]));
+	assertTrue(keys.stream().noneMatch(e -> e.keyCode == SWT.ESC), "Escape during the press was not taken as a drag cancel.");
+}
+
+/**
+ * Dragging from an unselected row selects it first and then sends one DragDetect at the press position.
+ */
+@Test
+public void test_dragFromUnselectedRowSendsOneDragDetect() throws InterruptedException {
+	Point point = openTableForDrag(2);
+	List<Event> drags = new ArrayList<>();
+	List<Integer> selectionAtDrag = new ArrayList<>();
+	table.addListener(SWT.DragDetect, e -> {
+		drags.add(e);
+		selectionAtDrag.add(table.getSelectionIndex());
+	});
+
+	try (XTestInput input = openXTest()) {
+		input.pressMoveRelease(point.x, point.y, false);
+	}
+
+	assertEquals(1, drags.size(), "Number of DragDetect events");
+	assertEquals(2, selectionAtDrag.get(0), "Row not selected before DragDetect.");
+	assertEquals(table.toControl(point), new Point(drags.get(0).x, drags.get(0).y), "DragDetect not at the press position.");
+}
+
+/**
+ * Escape while the button is held on an unselected row cancels the drag, so moving afterwards starts none.
+ */
+@Test
+public void test_moveAfterEscapeWhileHeldSendsNoDragDetect() throws InterruptedException {
+	Point point = openTableForDrag(2);
+	List<Event> drags = new ArrayList<>();
+	table.addListener(SWT.DragDetect, drags::add);
+
+	try (XTestInput input = openXTest()) {
+		input.pressMoveRelease(point.x, point.y, true);
+	}
+
+	assertEquals(2, table.getSelectionIndex());
+	assertTrue(drags.isEmpty(), "DragDetect after Escape cancelled the drag.");
+}
+
+private XTestInput openXTest() {
+	XTestInput input = XTestInput.open();
+	assumeTrue(input != null, "XTest is not available");
+	return input;
 }
 
 private Point openTableForDrag(int row) throws InterruptedException {

@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2026 IBM Corporation and others.
+ * Copyright (c) 2000, 2027 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -31,12 +31,12 @@ public class Library {
 	/**
 	 * SWT Minor version number (must be in the range 0..999)
 	 */
-	static int MINOR_VERSION = 975;
+	static int MINOR_VERSION = 976;
 
 	/**
 	 * SWT revision number (must be >= 0)
 	 */
-	static int REVISION = 24;
+	static int REVISION = 18;
 
 	/**
 	 * The JAVA and SWT versions
@@ -47,7 +47,6 @@ public class Library {
 	static final String SEPARATOR;
 	static final String DELIMITER;
 
-	static final String JAVA_LIB_PATH = "java.library.path";
 	static final String SWT_LIB_PATH = "swt.library.path";
 
 	static final String SUFFIX_64 = "-64";	//$NON-NLS-1$

@@ -11,9 +11,11 @@
 package org.eclipse.swt.widgets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.*;
+import java.lang.reflect.*;
 
 import org.eclipse.swt.*;
 import org.eclipse.swt.custom.*;
@@ -280,6 +282,86 @@ class WidgetWin32Tests {
 	}
 
 	@Test
+	public void testVirtualTableZoomChangeRequestsNoItemData() {
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		int scaledZoom = shell.nativeZoom * 2;
+		Font font = new Font(display, "Arial", 12, SWT.BOLD);
+
+		Table table = new Table(shell, SWT.VIRTUAL);
+		int[] setDataCount = new int[1];
+		table.addListener(SWT.SetData, event -> {
+			setDataCount[0]++;
+			((TableItem) event.item).setFont(font);
+		});
+		table.setItemCount(1000);
+		TableItem cachedItem = table.getItem(0);
+		cachedItem.getText();
+		int fontHeightBefore = cachedItem.getFont().getFontData()[0].data.lfHeight;
+		TableItem clearedItem = table.getItem(1);
+		clearedItem.getText();
+		table.clear(1);
+		TableItem unreadItem = table.getItem(2);
+
+		setDataCount[0] = 0;
+		DPITestUtil.changeDPIZoom(shell, scaledZoom);
+
+		assertEquals(0, setDataCount[0], "A zoom change must not request the data of virtual items");
+		assertEquals(fontHeightBefore * 2, cachedItem.getFont().getFontData()[0].data.lfHeight,
+				"Font of a cached virtual item should be doubled after zooming to 200");
+		clearedItem.getText();
+		assertEquals(fontHeightBefore * 2, clearedItem.getFont().getFontData()[0].data.lfHeight,
+				"Font set for a cleared virtual item after zooming to 200 should be doubled");
+		unreadItem.getText();
+		assertEquals(fontHeightBefore * 2, unreadItem.getFont().getFontData()[0].data.lfHeight,
+				"Font set for an unread virtual item after zooming to 200 should be doubled");
+	}
+
+	@Test
+	public void testVirtualTreeZoomChangeRequestsNoItemData() {
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		int scaledZoom = shell.nativeZoom * 2;
+		Font font = new Font(display, "Arial", 12, SWT.BOLD);
+
+		Tree tree = new Tree(shell, SWT.VIRTUAL);
+		int[] setDataCount = new int[1];
+		tree.addListener(SWT.SetData, event -> {
+			setDataCount[0]++;
+			TreeItem item = (TreeItem) event.item;
+			item.setFont(font);
+			if (item.getParentItem() == null) {
+				item.setItemCount(10);
+			}
+		});
+		tree.setItemCount(100);
+		TreeItem cachedRoot = tree.getItem(0);
+		cachedRoot.getText();
+		TreeItem cachedChild = cachedRoot.getItem(0);
+		cachedChild.getText();
+		int fontHeightBefore = cachedChild.getFont().getFontData()[0].data.lfHeight;
+		TreeItem clearedChild = cachedRoot.getItem(1);
+		clearedChild.getText();
+		cachedRoot.clear(1, false);
+		TreeItem unreadRoot = tree.getItem(1);
+
+		setDataCount[0] = 0;
+		DPITestUtil.changeDPIZoom(shell, scaledZoom);
+
+		assertEquals(0, setDataCount[0], "A zoom change must not request the data of virtual items");
+		assertEquals(fontHeightBefore * 2, cachedRoot.getFont().getFontData()[0].data.lfHeight,
+				"Font of a cached virtual root item should be doubled after zooming to 200");
+		assertEquals(fontHeightBefore * 2, cachedChild.getFont().getFontData()[0].data.lfHeight,
+				"Font of a cached virtual child item should be doubled after zooming to 200");
+		clearedChild.getText();
+		assertEquals(fontHeightBefore * 2, clearedChild.getFont().getFontData()[0].data.lfHeight,
+				"Font set for a cleared virtual child item after zooming to 200 should be doubled");
+		unreadRoot.getText();
+		assertEquals(fontHeightBefore * 2, unreadRoot.getFont().getFontData()[0].data.lfHeight,
+				"Font set for an unread virtual root item after zooming to 200 should be doubled");
+	}
+
+	@Test
 	public void testCaretInStyledTextAfterZooming() {
 		Display display = Display.getDefault();
 		Shell shell = new Shell(display);
@@ -346,6 +428,189 @@ class WidgetWin32Tests {
 			assertEquals(2, layout.layoutCount, "The shell must be laid out once per zoom change, not once per control");
 		} finally {
 			parentShell.dispose();
+		}
+	}
+
+	@Test
+	public void testZoomChangeOfManyControlsLeavesCallbacksAvailable() {
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		CountingLayout layout = new CountingLayout();
+		shell.setLayout(layout);
+		Label[] labels = new Label[1200];
+		for (int i = 0; i < labels.length; i++) {
+			labels[i] = new Label(shell, SWT.NONE);
+		}
+		boolean[] listenerRan = new boolean[1];
+		SWTError[] callbackFailure = new SWTError[1];
+		labels[labels.length - 1].addListener(SWT.ZoomChanged, e -> {
+			listenerRan[0] = true;
+			try {
+				new Callback((Runnable) () -> {}, "run", void.class, new Type[0]).dispose();
+			} catch (SWTError error) {
+				callbackFailure[0] = error;
+			}
+		});
+		int scaledZoom = shell.nativeZoom * 2;
+
+		layout.layoutCount = 0;
+		DPITestUtil.changeDPIZoomOnMonitorChange(shell, scaledZoom);
+
+		assertTrue(listenerRan[0], "The zoom changed listener of the last control must have run");
+		assertNull(callbackFailure[0], "The zoom change must not exhaust the native callbacks");
+		for (Label label : labels) {
+			assertEquals(scaledZoom, label.getAutoscalingZoom(), "All controls must be adapted to the new zoom");
+		}
+		assertEquals(2, layout.layoutCount, "The shell must be laid out once per zoom change, not once per control");
+	}
+
+	@Test
+	public void testZoomChangeCompletesIfTimerForQueueProcessingCannotBeStarted() {
+		Shell shell = new Shell(Display.getDefault());
+		shell.setLayout(new FillLayout());
+		Composite composite = new Composite(shell, SWT.NONE);
+		composite.setLayout(new FillLayout());
+		Button button = new Button(composite, SWT.PUSH);
+		int scaledZoom = shell.nativeZoom * 2;
+
+		DPIUtil.setDeviceZoom(scaledZoom);
+		Event event = shell.createZoomChangedEvent(scaledZoom, true);
+		Control.DPIChangeExecution execution = new Control.DPIChangeExecution(event, true,
+				(display, runnable) -> SWT.error(SWT.ERROR_NO_HANDLES));
+		event.data = execution;
+		shell.sendZoomChangedEvent(event, shell);
+
+		assertTrue(execution.isComplete(),
+				"The zoom change must be completed right away if its queue cannot be processed by a timer");
+		assertEquals(scaledZoom, button.getAutoscalingZoom(), "All controls must be adapted to the new zoom");
+	}
+
+	@Test
+	public void testZoomChangeCompletesWhenChildIsDisposedDuringIt() {
+		Shell shell = new Shell(Display.getDefault());
+		try {
+			CountingLayout layout = new CountingLayout();
+			shell.setLayout(layout);
+			Composite composite = createCompositeWithChildren(shell);
+			// Like an application rebuilding its children on a zoom change, after their
+			// adaptation to the new zoom has already been scheduled
+			Control disposedChild = composite.getChildren()[0];
+			composite.addListener(SWT.ZoomChanged, event -> disposedChild.dispose());
+
+			int layoutCountBefore = layout.layoutCount;
+			DPITestUtil.changeDPIZoomOnMonitorChange(shell, shell.nativeZoom * 2);
+
+			assertTrue(disposedChild.isDisposed());
+			assertTrue(((Control.DPIChangeExecution) shell.lastDpiChangeEvent.data).isComplete(),
+					"The zoom change must complete despite the disposed child");
+			// One layout is caused by resizing the shell for the new zoom, the other one
+			// concludes the zoom change after all controls have been adapted
+			assertEquals(layoutCountBefore + 2, layout.layoutCount, "The shell must be laid out to conclude the zoom change");
+		} finally {
+			shell.dispose();
+		}
+	}
+
+	@Test
+	public void testZoomChangeCompletesWhenShellIsDisposedDuringIt() {
+		Shell shell = new Shell(Display.getDefault());
+		try {
+			shell.setLayout(new CountingLayout());
+			Composite composite = createCompositeWithChildren(shell);
+			// Like an application closing the shell while the adaptation of its
+			// controls to the new zoom is still pending
+			composite.addListener(SWT.ZoomChanged, event -> shell.dispose());
+
+			DPITestUtil.changeDPIZoomOnMonitorChange(shell, shell.nativeZoom * 2);
+
+			assertTrue(shell.isDisposed());
+			assertTrue(((Control.DPIChangeExecution) shell.lastDpiChangeEvent.data).isComplete(),
+					"The zoom change of a disposed shell must complete");
+		} finally {
+			shell.dispose();
+		}
+	}
+
+	private static Composite createCompositeWithChildren(Shell shell) {
+		Composite composite = new Composite(shell, SWT.NONE);
+		composite.setLayout(new CountingLayout());
+		for (int i = 0; i < 3; i++) {
+			new Button(composite, SWT.PUSH);
+		}
+		shell.setSize(400, 300);
+		return composite;
+	}
+
+	@Test
+	public void testZoomChangeCompletesIfControlIsDisposedBeforeItIsAdapted() {
+		Shell shell = new Shell(Display.getDefault());
+		try {
+			CountingLayout layout = new CountingLayout();
+			shell.setLayout(layout);
+			// A composite without a layout is adapted synchronously, before its siblings
+			Canvas canvas = new Canvas(shell, SWT.NONE);
+			Button disposedButton = new Button(shell, SWT.PUSH);
+			Button subsequentButton = new Button(shell, SWT.PUSH);
+			canvas.addListener(SWT.ZoomChanged, ignored -> disposedButton.dispose());
+			int scaledZoom = shell.nativeZoom * 2;
+			int layoutCountBefore = layout.layoutCount;
+
+			DPITestUtil.changeDPIZoomOnMonitorChange(shell, scaledZoom);
+
+			assertTrue(((Control.DPIChangeExecution) shell.lastDpiChangeEvent.data).isComplete(),
+					"The zoom change must complete if a control is disposed before it is adapted");
+			assertEquals(scaledZoom, subsequentButton.getAutoscalingZoom(), "All remaining controls must be adapted to the new zoom");
+			// One layout is caused by resizing the shell for the new zoom, the other one
+			// concludes the zoom change
+			assertEquals(layoutCountBefore + 2, layout.layoutCount, "The shell must be laid out once the zoom change is complete");
+		} finally {
+			shell.dispose();
+		}
+	}
+
+	@Test
+	public void testCTabFolderAdaptsToZoomChangeWithoutPaint() {
+		Display display = Display.getDefault();
+		// The shells stay invisible, so the zoom change does not paint the folders
+		CTabFolder folder = createCTabFolderAndChangeZoom(display, 150);
+		int tabHeight = folder.getTabHeight();
+		Rectangle controlBounds = folder.getSelection().getControl().getBoundsInPixels();
+
+		CTabFolder paintedFolder = createCTabFolderAndChangeZoom(display, 150);
+		paint(paintedFolder);
+		paintedFolder.getShell().layout(true, true);
+
+		assertEquals(paintedFolder.getTabHeight(), tabHeight, "tab height");
+		assertEquals(paintedFolder.getSelection().getControl().getBoundsInPixels(), controlBounds,
+				"bounds of the selected control");
+	}
+
+	private static CTabFolder createCTabFolderAndChangeZoom(Display display, int zoom) {
+		Shell shell = new Shell(display);
+		DPITestUtil.changeDPIZoom(shell, 100);
+		shell.setLayout(new FillLayout());
+		CTabFolder folder = new CTabFolder(shell, SWT.BORDER);
+		CTabItem item = new CTabItem(folder, SWT.NONE);
+		item.setText("Tab");
+		item.setControl(new Composite(folder, SWT.NONE));
+		folder.setSelection(item);
+		shell.setSize(400, 300);
+		shell.layout(true, true);
+		// Pending updates of the folder must not adapt it to the new zoom by chance
+		while (display.readAndDispatch()) {
+		}
+		DPITestUtil.changeDPIZoom(shell, zoom);
+		return folder;
+	}
+
+	private static void paint(Control control) {
+		GC gc = new GC(control);
+		try {
+			Event event = new Event();
+			event.gc = gc;
+			control.notifyListeners(SWT.Paint, event);
+		} finally {
+			gc.dispose();
 		}
 	}
 

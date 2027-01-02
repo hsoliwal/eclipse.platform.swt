@@ -927,14 +927,6 @@ public String[] getAvailableTypeNames() {
 
 private FORMATETC[] _getAvailableTypes() {
 	FORMATETC[] types = new FORMATETC[0];
-	long[] ppv = new long[1];
-    /* OleGetClipboard([out] ppDataObject).
-     * AddRef has already been called on ppDataObject by the callee and must be released by the caller.
-     */
-    if (COM.OleGetClipboard(ppv) != COM.S_OK) {
-        return types;
-    }
-	IDataObject dataObject = new IDataObject(ppv[0]);
 	long[] ppFormatetc = new long[1];
 	// EnumFormatEtc also fails while another process has the clipboard open, with E_OUTOFMEMORY
 	int result = getFormatEnumerator(ppFormatetc);

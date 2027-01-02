@@ -1,5 +1,5 @@
 /*******************************************************************************
-* Copyright (c) 2000, 2018 IBM Corporation and others. All rights reserved.
+* Copyright (c) 2000, 2026 IBM Corporation and others. All rights reserved.
 * The contents of this file are made available under the terms
 * of the GNU Lesser General Public License (LGPL) Version 2.1 that
 * accompanies this distribution (lgpl-v21.txt).  The LGPL is also
@@ -70,6 +70,7 @@ static inline guint swt_instance_size(GType type) { GTypeQuery query; g_type_que
 #define LIB_ATK "libatk-1.0.so.0"
 #define LIB_FONTCONFIG "libfontconfig.so.1"
 #define LIB_PANGO "libpango-1.0.so.0"
+#define LIB_PANGOFT2 "libpangoft2-1.0.so.0"
 #endif
 
 /* Libraries for dynamic loaded functions */
@@ -77,6 +78,7 @@ static inline guint swt_instance_size(GType type) { GTypeQuery query; g_type_que
 #define ubuntu_menu_proxy_get_LIB LIB_GTK
 #define FcConfigAppFontAddFile_LIB LIB_FONTCONFIG
 #define pango_attr_insert_hyphens_new_LIB LIB_PANGO
+#define pango_fc_font_map_config_changed_LIB LIB_PANGOFT2
 #define g_uri_parse_LIB LIB_GLIB
 #define g_uri_unref_LIB LIB_GLIB
 
@@ -160,11 +162,21 @@ GType swt_fixed_get_type (void) G_GNUC_CONST;
  * HiDPI inflation) while still drawing the full device-resolution texture crisply.
  */
 GdkPaintable* swt_scaled_paintable_new (GdkTexture* texture, int width, int height);
+
+/*
+ * Feature in GTK4. At a fractional scale the edges of the rows of a GtkTreeView
+ * fall between device pixels and are antialiased, which leaves a faint line
+ * between all rows. The fix is to have GtkTreeView round its drawing to device
+ * pixels. The snap mode is reset for every widget, so it has to be set in the
+ * snapshot function of GtkTreeView itself. Does nothing before GTK 4.24.
+ */
+void swt_tree_view_snap_rows (void);
 #endif
 
 #if defined(GTK4)
 void swt_fixed_add(SwtFixed* fixed, GtkWidget* widget);
 void swt_fixed_remove(SwtFixed* fixed, GtkWidget* widget);
+gboolean swt_fixed_get_child_allocation(GtkWidget *widget, GtkAllocation *allocation);
 #endif
 void swt_fixed_restack(SwtFixed *fixed, GtkWidget *widget, GtkWidget *sibling, gboolean above);
 void swt_fixed_move(SwtFixed *fixed, GtkWidget *widget, gint x, gint y);

@@ -877,6 +877,31 @@ public void test_intersect_withClippingRegionDisposedBeforeUse() {
 }
 
 @Test
+public void test_getClipping_intoRegionWithExistingHandle() {
+	Image image = new Image(display, 100, 100);
+	GC gc = new GC(image);
+	Shell shell = new Shell(display);
+	Canvas canvas = new Canvas(shell, SWT.NONE);
+	Region region = new Region(display);
+	try {
+		region.add(new Rectangle(0, 0, 50, 50));
+		// let the region materialize a native handle
+		canvas.setRegion(region);
+
+		gc.getClipping(region);
+
+		// a point inside the clipping but outside the previously described area
+		assertTrue(region.contains(75, 75), "region does not describe the clipping");
+	} finally {
+		canvas.setRegion(null);
+		region.dispose();
+		shell.dispose();
+		gc.dispose();
+		image.dispose();
+	}
+}
+
+@Test
 public void test_largeCoordinates() {
 	Region region = new Region(display);
 	try {
@@ -928,31 +953,6 @@ public void test_coordinatesReachingIntegerMaxValue() {
 		assertTrue(region.intersects(10, 10, Integer.MAX_VALUE, 10));
 	} finally {
 		region.dispose();
-	}
-}
-
-@Test
-public void test_getClipping_intoRegionWithExistingHandle() {
-	Image image = new Image(display, 100, 100);
-	GC gc = new GC(image);
-	Shell shell = new Shell(display);
-	Canvas canvas = new Canvas(shell, SWT.NONE);
-	Region region = new Region(display);
-	try {
-		region.add(new Rectangle(0, 0, 50, 50));
-		// let the region materialize a native handle
-		canvas.setRegion(region);
-
-		gc.getClipping(region);
-
-		// a point inside the clipping but outside the previously described area
-		assertTrue(region.contains(75, 75), "region does not describe the clipping");
-	} finally {
-		canvas.setRegion(null);
-		region.dispose();
-		shell.dispose();
-		gc.dispose();
-		image.dispose();
 	}
 }
 

@@ -197,6 +197,7 @@ public class CTabFolder extends Composite {
 	Listener tabControlZoomListener;
 	boolean ignoreTraverse;
 	boolean useDefaultRenderer;
+	boolean paintedBackgroundsPending;
 
 	/* External Listener management */
 	CTabFolder2Listener[] folderListeners = new CTabFolder2Listener[0];
@@ -273,6 +274,9 @@ public class CTabFolder extends Composite {
 	// on Resize
 	Point oldSize;
 	Font oldFont;
+
+	// client area as of the last Resize event
+	private Rectangle lastClientArea;
 
 	// internal constants
 	static final int DEFAULT_WIDTH = 64;
@@ -372,7 +376,12 @@ void init(int style) {
 
 	// A tab control is rescaled after the folder itself, so its size can only be
 	// measured reliably once it has processed the zoom change on its own.
-	tabControlZoomListener = event -> updateFolder(UPDATE_TAB_HEIGHT | REDRAW);
+	tabControlZoomListener = event -> {
+		// Another zoom change listener of the tab control may have disposed this folder
+		if (!isDisposed()) {
+			updateFolder(UPDATE_TAB_HEIGHT | REDRAW);
+		}
+	};
 
 	int[] folderEvents = new int[]{
 		SWT.Dispose,
@@ -403,7 +412,14 @@ void init(int style) {
 }
 
 private void onZoomChange(Event event) {
-	update();
+	// A zoom change listener of a child may have disposed this folder while it was adapted
+	if (isDisposed()) return;
+	// Adapt to the font of the new zoom now, as the layout concluding the zoom change
+	// must not depend on a paint having happened before
+	oldFont = getFont();
+	updateTabHeight(false);
+	updateItems();
+	redraw();
 }
 
 void onDeactivate(Event event) {
@@ -2340,18 +2356,32 @@ void onPaint(Event event) {
 	gc.setFont(gcFont);
 	gc.setForeground(gcForeground);
 	gc.setBackground(gcBackground);
+
+	if (!useDefaultRenderer && !paintedBackgroundsPending && controls != null) {
+		Rectangle damage = event.getBounds();
+		for (Control control : controls) {
+			// a custom renderer can change its colors with only a redraw
+			if (!control.isDisposed() && damage.intersects(control.getBounds())) {
+				paintedBackgroundsPending = true;
+				getDisplay().asyncExec(this::updatePaintedBackgrounds);
+				break;
+			}
+		}
+	}
 }
 
 void onResize(Event event) {
-    if (inDispose) {
-        return;
-    }
-    if (ignoreResize) {
-        return;
-    }
+	if (inDispose) return;
+	// tab controls' resizes come here too, but folder listeners never see them
+	boolean folderResized = event.widget == this;
+	// a pending update that updateItems() runs must compare with the new size
+	if (folderResized && updateFlags != 0) lastClientArea = getClientArea();
+	if (ignoreResize) return;
 	if (updateItems()) {
 		redrawTabs();
 	}
+	// the new item layout can wrap the top right control differently
+	if (folderResized) lastClientArea = getClientArea();
 	Point size = getSize();
 	if (oldSize == null) {
 		redraw();
@@ -3583,6 +3613,8 @@ public void setRenderer(CTabFolderRenderer renderer) {
     }
 	this.renderer = renderer;
 	updateFolder(REDRAW);
+	// the renderer decides what the top right controls get as background
+	updateBkImages(true);
 }
 /**
  * Set the selection to the tab at the specified item.
@@ -4539,7 +4571,8 @@ void runUpdate() {
     }
 	int flags = updateFlags;
 	updateFlags = 0;
-	Rectangle rectBefore = getClientArea();
+	// setters may already have changed the client area, so compare with what listeners last saw
+	Rectangle rectBefore = lastClientArea != null ? lastClientArea : getClientArea();
 	updateButtons();
 	updateTabHeight(false);
 	updateItems(selectedIndex);
@@ -4583,7 +4616,8 @@ void updateBkImages(boolean colorChanged) {
 					if (wrapped || gradientColors == null) {
 						bkImageBounds[i]=null;
 						control.setBackgroundImage(null);
-						control.setBackground(getBackground());
+						// a custom renderer may paint anything behind the control
+						control.setBackground(useDefaultRenderer ? getBackground() : getPaintedColor(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
 					} else {
 						bounds.width = 10;
 						if (!onBottom) {
@@ -4594,13 +4628,21 @@ void updateBkImages(boolean colorChanged) {
 							bounds.y = -1;
 						}
 						bounds.x = 0;
+						if (bounds.height <= 0) {
+							// drop the cache, so a skipped color change is not lost
+							bkImageBounds[i] = null;
+							continue;
+						}
 						// do not redraw when only translated:
 						if (colorChanged || !bounds.equals(bkImageBounds[i])) {
 							bkImageBounds[i] = bounds;
-                            if (controlBkImages[i] != null) {
-                                controlBkImages[i].dispose();
-                            }
-							controlBkImages[i] = new Image(control.getDisplay(), (gc, imageWidth, imageHeight) -> renderer.draw(CTabFolderRenderer.PART_BACKGROUND, 0, bounds, gc), bounds.width, bounds.height);
+							if (controlBkImages[i] != null) controlBkImages[i].dispose();
+							controlBkImages[i] = new Image(control.getDisplay(), (gc, imageWidth, imageHeight) -> {
+								// pixels a renderer leaves untouched would stay blank in an image
+								gc.setBackground(getBackground());
+								gc.fillRectangle(0, 0, imageWidth, imageHeight);
+								renderer.draw(CTabFolderRenderer.PART_BACKGROUND, 0, bounds, gc);
+							}, bounds.width, bounds.height);
 							control.setBackground(null);
 							control.setBackgroundImage(controlBkImages[i]);
 						}
@@ -4609,6 +4651,52 @@ void updateBkImages(boolean colorChanged) {
 			}
 		}
 
+	}
+}
+/** Gives the controls with a flat background the color the renderer now paints behind them. */
+void updatePaintedBackgrounds() {
+	paintedBackgroundsPending = false;
+	if (isDisposed() || useDefaultRenderer || hovering || controls == null) return;
+	for (Control control : controls) {
+		if (control.isDisposed() || control.getBackgroundImage() != null) continue;
+		Rectangle bounds = control.getBounds();
+		Color color = getPaintedColor(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+		if (!color.equals(control.getBackground())) control.setBackground(color);
+	}
+}
+/** Returns the color the folder paints at the given point, as onPaint draws body and header. */
+Color getPaintedColor(int x, int y) {
+	Point size = getSize();
+	if (x < 0 || y < 0 || x >= size.x || y >= size.y) return getBackground();
+	Rectangle bodyRect = new Rectangle(0, 0, size.x, size.y);
+	// a few pixels around the point, translated, so the renderer still gets the full folder bounds
+	Image image = new Image(getDisplay(), (gc, imageWidth, imageHeight) -> {
+		Transform transform = new Transform(gc.getDevice());
+		try {
+			transform.translate(1 - x, 1 - y);
+			gc.setTransform(transform);
+			// in user space, so that a renderer saving and restoring the clipping keeps it
+			gc.setClipping(x - 1, y - 1, imageWidth, imageHeight);
+			gc.setFont(getFont());
+			gc.setForeground(getForeground());
+			// pixels a renderer leaves untouched show the widget background on screen
+			gc.setBackground(getBackground());
+			gc.fillRectangle(x - 1, y - 1, imageWidth, imageHeight);
+			renderer.draw(CTabFolderRenderer.PART_BODY, SWT.BACKGROUND | SWT.FOREGROUND, bodyRect, gc);
+			gc.setFont(getFont());
+			gc.setForeground(getForeground());
+			gc.setBackground(getBackground());
+			renderer.draw(CTabFolderRenderer.PART_HEADER, SWT.BACKGROUND | SWT.FOREGROUND, bodyRect, gc);
+		} finally {
+			transform.dispose();
+		}
+	}, 3, 3);
+	try {
+		// the zoom the folder is shown at, so that the renderer is invoked as on screen
+		ImageData data = image.getImageData(DPIUtil.getZoomForAutoscaleProperty(getShell().getZoom()));
+		return new Color(data.palette.getRGB(data.getPixel(data.width / 2, data.height / 2)));
+	} finally {
+		image.dispose();
 	}
 }
 String _getToolTip(int x, int y) {

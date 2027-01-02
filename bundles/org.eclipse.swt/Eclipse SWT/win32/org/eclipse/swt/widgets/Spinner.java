@@ -242,29 +242,6 @@ public void addSelectionListener(SelectionListener listener) {
 	addTypedListener(listener, SWT.Selection, SWT.DefaultSelection);
 }
 
-/**
- * Adds the listener to the collection of listeners who will
- * be notified when the receiver's text is verified, by sending
- * it one of the messages defined in the <code>VerifyListener</code>
- * interface.
- *
- * @param listener the listener which should be notified
- *
- * @exception IllegalArgumentException <ul>
- *    <li>ERROR_NULL_ARGUMENT - if the listener is null</li>
- * </ul>
- * @exception SWTException <ul>
- *    <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
- *    <li>ERROR_THREAD_INVALID_ACCESS - if not called from the thread that created the receiver</li>
- * </ul>
- *
- * @see VerifyListener
- * @see #removeVerifyListener
- */
-void addVerifyListener (VerifyListener listener) {
-	addTypedListener(listener, SWT.Verify);
-}
-
 @Override
 Point computeSizeInPixels (Point hintInPoints, int zoom, boolean changed) {
 	checkWidget ();
@@ -637,6 +614,19 @@ public int getTextLimit () {
 }
 
 @Override
+boolean updateBorderStyle () {
+	// the border stays, only the text offset follows the Text setting
+	if ((style & SWT.BORDER) == 0) return false;
+	RECT rect = new RECT ();
+	OS.GetWindowRect (hwndText, rect);
+	OS.MapWindowPoints (0, handle, rect, 2);
+	if (rect.top == textBorderAdjustment ()) return false;
+	OS.GetClientRect (handle, rect);
+	layoutChildren (rect.right, rect.bottom);
+	return true;
+}
+
+@Override
 boolean isUseWsBorder () {
 	return true;
 }
@@ -729,34 +719,6 @@ public void removeSelectionListener(SelectionListener listener) {
     }
 	eventTable.unhook (SWT.Selection, listener);
 	eventTable.unhook (SWT.DefaultSelection,listener);
-}
-
-/**
- * Removes the listener from the collection of listeners who will
- * be notified when the control is verified.
- *
- * @param listener the listener which should no longer be notified
- *
- * @exception IllegalArgumentException <ul>
- *    <li>ERROR_NULL_ARGUMENT - if the listener is null</li>
- * </ul>
- * @exception SWTException <ul>
- *    <li>ERROR_WIDGET_DISPOSED - if the receiver has been disposed</li>
- *    <li>ERROR_THREAD_INVALID_ACCESS - if not called from the thread that created the receiver</li>
- * </ul>
- *
- * @see VerifyListener
- * @see #addVerifyListener
- */
-void removeVerifyListener (VerifyListener listener) {
-	checkWidget ();
-    if (listener == null) {
-        error(SWT.ERROR_NULL_ARGUMENT);
-    }
-    if (eventTable == null) {
-        return;
-    }
-	eventTable.unhook (SWT.Verify, listener);
 }
 
 @Override
@@ -1333,29 +1295,38 @@ LRESULT WM_SETFONT (long wParam, long lParam) {
 @Override
 LRESULT WM_SIZE (long wParam, long lParam) {
 	LRESULT result = super.WM_SIZE (wParam, lParam);
-    if (isDisposed()) {
-        return result;
-    }
-	int width = OS.LOWORD (lParam), height = OS.HIWORD (lParam);
+	if (isDisposed ()) return result;
+	layoutChildren (OS.LOWORD (lParam), OS.HIWORD (lParam));
+	return result;
+}
+
+/**
+ * Places the text and the up-down control in a client area of the given
+ * size. Called on WM_SIZE and when the Text border setting switches, which
+ * must not send a Resize event.
+ */
+private void layoutChildren (int width, int height) {
 	int upDownWidth = getSystemMetrics (OS.SM_CXVSCROLL) - 1;
 	int textWidth = width - upDownWidth;
+	int borderAdjustment = textBorderAdjustment ();
+	int flags = OS.SWP_NOZORDER | OS.SWP_DRAWFRAME | OS.SWP_NOACTIVATE;
+	OS.SetWindowPos (hwndText, 0, 0, borderAdjustment, textWidth, height - borderAdjustment, flags);
+	OS.SetWindowPos (hwndUpDown, 0, textWidth, 0, upDownWidth, height, flags);
+}
 
-	/*
-	 * For consistency, make text's vertical position the same as in
-	 * Text control. The difference only occurs when Spinner uses
-	 * WS_BORDER while Text uses WS_EX_CLIENTEDGE.
-	 */
+/*
+ * For consistency, make text's vertical position the same as in
+ * Text control. The difference only occurs when Spinner uses
+ * WS_BORDER while Text uses WS_EX_CLIENTEDGE.
+ */
+private int textBorderAdjustment () {
 	int borderAdjustment = 0;
 	if (((style & SWT.BORDER) != 0) && !display.useWsBorderText) {
 		borderAdjustment = getSystemMetrics (OS.SM_CYEDGE) - getSystemMetrics (OS.SM_CYBORDER);
 		/* There is an unexplained 1px additional offset in Windows */
 		borderAdjustment++;
 	}
-
-	int flags = OS.SWP_NOZORDER | OS.SWP_DRAWFRAME | OS.SWP_NOACTIVATE;
-	OS.SetWindowPos (hwndText, 0, 0, borderAdjustment, textWidth, height - borderAdjustment, flags);
-	OS.SetWindowPos (hwndUpDown, 0, textWidth, 0, upDownWidth, height, flags);
-	return result;
+	return borderAdjustment;
 }
 
 @Override

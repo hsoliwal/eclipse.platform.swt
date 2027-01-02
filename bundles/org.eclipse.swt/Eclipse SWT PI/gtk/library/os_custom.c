@@ -1,5 +1,5 @@
 /*******************************************************************************
-* Copyright (c) 2000, 2013 IBM Corporation and others. All rights reserved.
+* Copyright (c) 2000, 2026 IBM Corporation and others. All rights reserved.
 * The contents of this file are made available under the terms
 * of the GNU Lesser General Public License (LGPL) Version 2.1 that
 * accompanies this distribution (lgpl-v21.txt).  The LGPL is also
@@ -369,6 +369,7 @@ enum {
 
 static void swt_fixed_get_property (GObject *object, guint prop_id, GValue *value, GParamSpec *pspec);
 static void swt_fixed_set_property (GObject *object, guint prop_id, const GValue *value, GParamSpec *pspec);
+static void swt_fixed_dispose (GObject *object);
 static void swt_fixed_finalize (GObject *object);
 static void swt_fixed_realize (GtkWidget *widget);
 static void swt_fixed_map (GtkWidget *widget);
@@ -392,6 +393,7 @@ static void swt_fixed_class_init (SwtFixedClass *class) {
 	/* GOject implementation */
 	gobject_class->set_property = swt_fixed_set_property;
 	gobject_class->get_property = swt_fixed_get_property;
+	gobject_class->dispose = swt_fixed_dispose;
 	gobject_class->finalize = swt_fixed_finalize;
 
 	/* Scrollable implementation */
@@ -471,6 +473,19 @@ static void swt_fixed_init (SwtFixed *widget) {
 	priv->children = NULL;
 	priv->hadjustment = NULL;
 	priv->vadjustment = NULL;
+}
+
+static void swt_fixed_dispose (GObject *object) {
+	SwtFixed *widget = SWT_FIXED (object);
+
+	// GTK only detaches the accessible it creates itself, so detach ours
+	// before the widget goes away. Otherwise an AT holding a reference to
+	// the accessible makes GTK use the freed widget.
+	if (widget->accessible) {
+		gtk_accessible_set_widget (GTK_ACCESSIBLE (widget->accessible), NULL);
+	}
+
+	G_OBJECT_CLASS (swt_fixed_parent_class)->dispose (object);
 }
 
 static void swt_fixed_finalize (GObject *object) {
@@ -1066,6 +1081,43 @@ void swt_fixed_resize (SwtFixed *fixed, GtkWidget *widget, gint width, gint heig
 	}
 }
 
+/*
+ * GTK 4 resets the allocation of a hidden widget, so the position and size
+ * set with swt_fixed_move() and swt_fixed_resize() are only kept here.
+ * Returns FALSE and leaves the allocation unchanged if the parent of the
+ * widget is not an SwtFixed.
+ */
+gboolean swt_fixed_get_child_allocation (GtkWidget *widget, GtkAllocation *allocation) {
+	GtkWidget *parent = gtk_widget_get_parent(widget);
+	if (parent == NULL || !SWT_IS_FIXED(parent)) return FALSE;
+
+	SwtFixedPrivate* priv = swt_fixed_get_instance_private(SWT_FIXED(parent));
+	GList* list = priv->children;
+
+	while (list) {
+		SwtFixedChild* child_data = list->data;
+
+		if (child_data->widget == widget) {
+			int w = child_data->width;
+			int h = child_data->height;
+			if (w == -1 || h == -1) {
+				GtkRequisition requisition;
+				gtk_widget_get_preferred_size (widget, &requisition, NULL);
+				if (w == -1) w = requisition.width;
+				if (h == -1) h = requisition.height;
+			}
+			allocation->x = child_data->x;
+			allocation->y = child_data->y;
+			allocation->width = w;
+			allocation->height = h;
+			return TRUE;
+		}
+
+		list = list->next;
+	}
+	return FALSE;
+}
+
 void swt_fixed_add (SwtFixed *fixed, GtkWidget *widget) {
 	g_return_if_fail(SWT_IS_FIXED(fixed));
 	g_return_if_fail(GTK_IS_WIDGET(widget));
@@ -1098,13 +1150,14 @@ void swt_fixed_remove (SwtFixed *fixed, GtkWidget *widget) {
 		if (child == widget) {
 			g_free(child_data);
 			priv->children = g_list_delete_link(priv->children, list);
-
-			gtk_widget_unparent(widget);
 			break;
 		}
 
 		list = list->next;
 	}
+
+	/* Also for a child not in the list, e.g. a popover, or swt_fixed_dispose() never ends */
+	gtk_widget_unparent(widget);
 }
 
 #endif
@@ -1477,6 +1530,11 @@ static void swt_fixed_accessible_component_get_extents (AtkComponent *component,
 			width, height, coord_type);
 	} else {
 		GtkWidget *widget = gtk_accessible_get_widget(GTK_ACCESSIBLE(fixed));
+		if (widget == NULL) {
+			// The widget is disposed, -1 is ATK's value for unknown extents
+			*x = *y = *width = *height = -1;
+			return;
+		}
 		gint fixed_x, fixed_y;
 		GtkAllocation allocation;
 		gtk_widget_get_allocation(widget, &allocation);
@@ -3296,5 +3354,28 @@ GdkPaintable* swt_scaled_paintable_new (GdkTexture* texture, int width, int heig
 	self->width = width;
 	self->height = height;
 	return GDK_PAINTABLE (self);
+}
+
+static void (*tree_view_snapshot) (GtkWidget *widget, GtkSnapshot *snapshot);
+static void (*tree_view_set_snap) (GtkSnapshot *snapshot, guint snap);
+
+static void swt_tree_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
+{
+	tree_view_set_snap (snapshot, 0x03030303 /* GSK_RECT_SNAP_ROUND */);
+	tree_view_snapshot (widget, snapshot);
+}
+
+void swt_tree_view_snap_rows (void)
+{
+	if (tree_view_snapshot) return;
+	/* [GTK4.24+] */
+	GTK_LOAD_FUNCTION(fp, gtk_snapshot_set_snap)
+	if (!fp) return;
+	tree_view_set_snap = fp;
+
+	/* The class is never unreferenced, this keeps the changed function in place. */
+	GtkWidgetClass *klass = g_type_class_ref (GTK_TYPE_TREE_VIEW);
+	tree_view_snapshot = klass->snapshot;
+	klass->snapshot = swt_tree_view_snapshot;
 }
 #endif /* GTK4 */

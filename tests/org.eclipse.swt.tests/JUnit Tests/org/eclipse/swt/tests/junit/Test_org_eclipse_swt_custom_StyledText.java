@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.lang.reflect.*;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
@@ -72,6 +73,7 @@ import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.GlyphMetrics;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
+import org.eclipse.swt.graphics.TextLayout;
 import org.eclipse.swt.internal.BidiUtil;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.layout.GridData;
@@ -732,31 +734,21 @@ public void test_marginsCorrect(){
 @Tag("clipboard")
 @Test
 public void test_copy() {
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_copy(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_custom_StyledText).");
-		}
-		return;
-	}
 	Clipboard clipboard = new Clipboard(text.getDisplay());
 	TextTransfer transfer = TextTransfer.getInstance();
 	String clipboardText;
 	String convertedText;
 
-	String before = (String) clipboard.getContents(transfer);
+	// Start from known contents, on Wayland the contents left by an earlier test can still change
+	clipboard.setContents(new String[] {"before"}, new Transfer[] {transfer});
 	text.setSelectionRange(0, 0);
 	text.copy();
-	clipboardText = (String) clipboard.getContents(transfer);
-	assertTrue(before == null ? clipboardText == null : before.equals(clipboardText));
+	assertEquals("before", clipboard.getContents(transfer));
 
-	before = (String) clipboard.getContents(transfer);
 	text.setText("0123456789");
 	text.setSelectionRange(0, 0);
 	text.copy();
-	clipboardText = (String) clipboard.getContents(transfer);
-	assertTrue(before == null ? clipboardText == null : before.equals(clipboardText));
+	assertEquals("before", clipboard.getContents(transfer));
 
 	text.setSelectionRange(0, 1);
 	text.copy();
@@ -861,31 +853,21 @@ public void test_clipboardWithHtml() {
 @Tag("clipboard")
 @Test
 public void test_cut() {
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_cut(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_custom_StyledText).");
-		}
-		return;
-	}
 	Clipboard clipboard = new Clipboard(text.getDisplay());
 	TextTransfer transfer = TextTransfer.getInstance();
 	String clipboardText;
 	String convertedText;
 
-	String before = (String) clipboard.getContents(transfer);
+	// Start from known contents, on Wayland the contents left by an earlier test can still change
+	clipboard.setContents(new String[] {"before"}, new Transfer[] {transfer});
 	text.setSelectionRange(0, 0);
 	text.cut();
-	clipboardText = (String) clipboard.getContents(transfer);
-	assertTrue(before == null ? clipboardText == null : before.equals(clipboardText));
+	assertEquals("before", clipboard.getContents(transfer));
 
-	before = (String) clipboard.getContents(transfer);
 	text.setText("0123456789");
 	text.setSelectionRange(0, 0);
 	text.cut();
-	clipboardText = (String) clipboard.getContents(transfer);
-	assertTrue(before == null ? clipboardText == null : before.equals(clipboardText));
+	assertEquals("before", clipboard.getContents(transfer));
 
 	text.setSelectionRange(0, 1);
 	text.cut();
@@ -945,6 +927,93 @@ public void test_getCaretOffset() {
 	assertEquals(1, text.getCaretOffset());
 	text.replaceTextRange(0, 0, newText);
 	assertEquals(newText.length() + 1, text.getCaretOffset());
+}
+
+@Test
+public void test_contentRandomEditsMatchModel() {
+	StyledTextContent content = text.getContent();
+	// no lone \r: the content does not merge a \r and a \n that an edit puts next to each other
+	String[] pieces = { "a", "bc", "\n", "\r\n", "xyz\nuvw", "\n\n", "", "long piece of text without delimiter" };
+	Random random = new Random(42);
+	StringBuilder model = new StringBuilder();
+	for (int i = 0; i < 200; i++) {
+		model.append("line ").append(i).append(i % 7 == 0 ? "\r\n" : "\n");
+	}
+	content.setText(model.toString());
+	for (int edit = 0; edit < 3000; edit++) {
+		int start = random.nextInt(model.length() + 1);
+		// mostly small edits, sometimes far from the previous one, sometimes large deletes
+		int length = random.nextInt(10) == 0 ? random.nextInt(Math.min(400, model.length() - start) + 1)
+				: random.nextInt(Math.min(4, model.length() - start) + 1);
+		// do not split a \r\n delimiter, the content treats that as an invalid edit
+		if (start > 0 && start < model.length() && model.charAt(start - 1) == '\r' && model.charAt(start) == '\n') start--;
+		int end = start + length;
+		if (end > 0 && end < model.length() && model.charAt(end - 1) == '\r' && model.charAt(end) == '\n') end++;
+		length = end - start;
+		String piece = pieces[random.nextInt(pieces.length)];
+		if (random.nextInt(20) == 0) piece = piece.repeat(100);
+		content.replaceTextRange(start, length, piece);
+		model.replace(start, start + length, piece);
+		if (edit % 50 == 0 || edit > 2950) {
+			assertContentEquals(model.toString(), content, "after edit " + edit);
+		}
+	}
+}
+
+private static void assertContentEquals(String expected, StyledTextContent content, String message) {
+	assertEquals(expected.length(), content.getCharCount(), message);
+	assertEquals(expected, content.getTextRange(0, expected.length()), message);
+	int lineStart = 0;
+	int line = 0;
+	for (int i = 0; i <= expected.length(); i++) {
+		boolean atEnd = i == expected.length();
+		char ch = atEnd ? 0 : expected.charAt(i);
+		if (atEnd || ch == '\n' || ch == '\r') {
+			assertEquals(lineStart, content.getOffsetAtLine(line), message + ", offset of line " + line);
+			assertEquals(expected.substring(lineStart, i), content.getLine(line), message + ", line " + line);
+			assertEquals(line, content.getLineAtOffset(lineStart), message + ", line at " + lineStart);
+			if (atEnd) break;
+			if (ch == '\r' && i + 1 < expected.length() && expected.charAt(i + 1) == '\n') i++;
+			lineStart = i + 1;
+			line++;
+		}
+	}
+	assertEquals(line + 1, content.getLineCount(), message);
+}
+
+@Test
+public void test_linkCursorFollowsLinkStyles() {
+	assumeFalse(SwtTestUtil.isGTK4(), "GTK4 cannot move the pointer");
+	Display display = text.getDisplay();
+	shell.setLayout(new FillLayout());
+	text.setText("link and plain text");
+	shell.setSize(300, 100);
+	shell.open();
+	SwtTestUtil.processEvents();
+	StyleRange link = new StyleRange(0, 4, null, null);
+	link.underline = true;
+	link.underlineStyle = SWT.UNDERLINE_LINK;
+	text.setStyleRanges(new StyleRange[] { link });
+	SwtTestUtil.processEvents();
+	Point location = text.getLocationAtOffset(1);
+	Point target = text.toDisplay(location.x + 1, location.y + text.getLineHeight() / 2);
+	display.setCursorLocation(target);
+	SwtTestUtil.processEvents();
+	assumeTrue(target.equals(display.getCursorLocation()), "pointer could not be moved over the text");
+	text.redraw();
+	assertEquals(display.getSystemCursor(SWT.CURSOR_HAND), text.getCursor());
+	// Reapplying identical styles reuses the cached layout.
+	text.setStyleRanges(new StyleRange[] { link });
+	assertEquals(display.getSystemCursor(SWT.CURSOR_HAND), text.getCursor());
+	// without links the cursor no longer depends on the pointer location
+	text.setStyleRanges(new StyleRange[0]);
+	assertEquals(display.getSystemCursor(SWT.CURSOR_IBEAM), text.getCursor());
+	text.setStyleRanges(new StyleRange[] { link });
+	text.redraw();
+	assertEquals(display.getSystemCursor(SWT.CURSOR_HAND), text.getCursor());
+	text.setBlockSelection(true);
+	text.setStyleRange(null);
+	assertEquals(display.getSystemCursor(SWT.CURSOR_CROSS), text.getCursor());
 }
 
 @Test
@@ -2125,14 +2194,6 @@ public void test_insertLjava_lang_String(){
 
 @Test
 public void test_invokeActionI() {
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_invokeAction(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_custom_StyledText).");
-		}
-		return;
-	}
 	// invoking actions on an empty text should not crash
 	text.invokeAction(ST.LINE_DOWN);
 	text.invokeAction(ST.LINE_UP);
@@ -2289,14 +2350,6 @@ public void test_invokeActionI() {
 @Tag("clipboard")
 @Test
 public void test_paste(){
-	if (SwtTestUtil.isCocoa) {
-		// TODO Fix Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out
-					.println("Excluded test_paste(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_custom_StyledText).");
-		}
-		return;
-	}
 	Clipboard clipboard = new Clipboard(text.getDisplay());
 	TextTransfer transfer = TextTransfer.getInstance();
 	String convertedText;
@@ -5524,6 +5577,129 @@ public void test_wordSelectionDragDoesNotScrollBack() {
 }
 
 @Test
+public void test_lineSeparatorBreaksLineIntoRows() {
+	assertSeparatorBreaksLineIntoRows('\u2028');
+}
+
+@Test
+public void test_paragraphSeparatorBreaksLineIntoRows() {
+	assertSeparatorBreaksLineIntoRows('\u2029');
+}
+
+@Test
+public void test_textWithoutSeparatorsAfterSeparatorsHasSingleRows() {
+	text.setText("a b");
+	text.setText("abcd");
+	text.setCaretOffset(0);
+	text.invokeAction(ST.WINDOW_END);
+	assertEquals(4, text.getCaretOffset(), "Text without separators must not keep the rows of earlier text.");
+}
+
+@Test
+public void test_insertedSeparatorBreaksLineIntoRows() {
+	text.setSize(400, 200);
+	text.setText("foobar\nnext");
+	text.replaceTextRange(3, 0, " ");
+	assertTrue(text.getLinePixel(1) > text.getLineHeight(), "The next line must follow both rows.");
+}
+
+@Test
+public void test_lineEndMovesEachCaretOnItsOwnRow() {
+	text.setText("foo bar");
+	text.setSelectionRanges(new int[] {0, 0, 4, 0});
+	text.invokeAction(ST.LINE_END);
+	assertArrayEquals(new int[] {3, 0, 7, 0}, text.getSelectionRanges());
+}
+
+@Test
+public void test_lineSeparatorSegmentBreaksLineIntoRows() {
+	text.setSize(400, 200);
+	text.addBidiSegmentListener(event -> {
+		if (event.lineText.length() > 3) {
+			event.segments = new int[] { 3 };
+			event.segmentsChars = new char[] { '\u2028' };
+		}
+	});
+	text.setText("foobar\nnext");
+
+	assertTrue(text.getLinePixel(1) > text.getLineHeight(), "The next line must follow both rows.");
+}
+
+@Test
+public void test_selectionEndingAfterSeparatorIsScrolledIntoView() {
+	text.addBidiSegmentListener(ignored -> {});
+	text.setSize(400, text.getLineHeight());
+	text.setText("foo\u2028bar");
+	text.setSelection(0, 4);
+
+	Rectangle caret = text.getCaret().getBounds();
+	assertTrue(caret.y >= 0 && caret.y + caret.height <= text.getClientArea().height, "The caret at the start of the second row must be scrolled into view.");
+}
+
+private void assertSeparatorBreaksLineIntoRows(char separator) {
+	text.setSize(400, 200);
+	String line = "foo" + separator + "bar";
+	text.setText("x\n".repeat(100) + line + "\nnext");
+	assertTrue(text.getLinePixel(101) - text.getLinePixel(100) > text.getLineHeight(), "A line below the visible area must have both rows.");
+
+	text.setText(line + "\nnext");
+
+	assertEquals(2, text.getLineCount());
+	assertEquals(line, text.getLine(0));
+	Point rowStart = text.getLocationAtOffset(4);
+	assertEquals(0, rowStart.x, "The text after a separator must start a row.");
+	assertTrue(rowStart.y > text.getLocationAtOffset(0).y, "The text after a separator must be drawn below it.");
+	assertTrue(text.getLinePixel(1) > rowStart.y, "The next line must follow both rows.");
+	text.setSelection(0, 4);
+	assertEquals(rowStart, text.getCaret().getLocation(), "A selection ending after a separator must end at the start of the next row.");
+
+	text.setCaretOffset(0);
+	text.invokeAction(ST.LINE_DOWN);
+	assertEquals(4, text.getCaretOffset());
+	text.invokeAction(ST.LINE_DOWN);
+	assertEquals(8, text.getCaretOffset());
+	text.invokeAction(ST.LINE_UP);
+	assertEquals(4, text.getCaretOffset());
+
+	text.setCaretOffset(1);
+	text.invokeAction(ST.LINE_END);
+	assertEquals(3, text.getCaretOffset(), "End must stay on the row of the caret.");
+	text.setCaretOffset(5);
+	text.invokeAction(ST.LINE_END);
+	assertEquals(7, text.getCaretOffset());
+
+	text.setText("x".repeat(200) + "\n" + line);
+	text.setCaretOffset(0);
+	text.invokeAction(ST.LINE_END);
+	Rectangle endCaret = text.getCaret().getBounds();
+	assertTrue(endCaret.x + endCaret.width <= text.getClientArea().width, "The caret at the end of a long line must be scrolled into view.");
+	text.setText("x".repeat(200) + separator + "bar");
+	text.setCaretOffset(0);
+	text.invokeAction(ST.LINE_END);
+	endCaret = text.getCaret().getBounds();
+	assertTrue(endCaret.x + endCaret.width <= text.getClientArea().width, "The caret at the end of a long row must be scrolled into view.");
+
+	TextLayout layout = new TextLayout(text.getDisplay());
+	layout.setText("foo" + separator);
+	boolean endsWithEmptyRow = layout.getLineCount() == 2;
+	layout.dispose();
+	// not every platform's layout adds an empty row after a trailing separator
+	if (endsWithEmptyRow) {
+		text.setText("foo" + separator + "\nnext");
+		text.setLineVerticalIndent(0, 2 * text.getLineHeight());
+		Point lineEnd = text.getLocationAtOffset(4);
+		assertEquals(0, lineEnd.x, "The end of the line must be on its empty last row.");
+		assertTrue(lineEnd.y > text.getLocationAtOffset(0).y, "The end of the line must be on its empty last row.");
+
+		text.setText("a\nb\nc\nfoo" + separator);
+		text.setSize(400, 3 * text.getLineHeight());
+		text.invokeAction(ST.TEXT_END);
+		Rectangle caret = text.getCaret().getBounds();
+		assertTrue(caret.y >= 0 && caret.y + caret.height <= text.getClientArea().height, "The caret on the empty last row must be scrolled into view.");
+	}
+}
+
+@Test
 public void test_isTextSelectedInBlockSelection() {
 	text.setText(blockSelectionTestText());
 	text.setSize(1000, 1000);
@@ -6258,6 +6434,38 @@ public void test_backspaceAndDelete() throws InterruptedException {
 	assertEquals(0, text.getText().length());
 }
 
+@Test
+@Tag("gtk4-todo")
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_postedKeyDownIsSentOnce() throws InterruptedException {
+	shell.open();
+	text.setSize(100, 50);
+	// findFocusedWindow() needs a drawn and focused shell
+	SwtTestUtil.processEvents();
+
+	Display display = Display.getDefault();
+	// the key code, as a modifier left set on the machine changes the character
+	List<Integer> keyDowns = new ArrayList<>();
+	text.addListener(SWT.KeyDown, e -> keyDowns.add(e.keyCode));
+
+	Event a = new Event();
+	a.type = SWT.KeyDown;
+	a.keyCode = 'a';
+	a.character = 'a';
+	Event aUp = new Event();
+	aUp.type = SWT.KeyUp;
+	aUp.keyCode = 'a';
+	aUp.character = 'a';
+	assumeTrue(display.post(a), "Display.post is not supported on GTK4");
+	assumeTrue(display.post(aUp), "Display.post is not supported on GTK4");
+
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() == 1);
+	// give a duplicate KeyDown the chance to arrive
+	SwtTestUtil.processEvents(500, () -> false);
+	assertEquals("a", text.getText().toLowerCase());
+	assertEquals(List.of((int) 'a'), keyDowns);
+}
+
 /**
  * Bug 568033 - Splitting CRLF shall not be forbidden if already on different lines
  */
@@ -6427,6 +6635,32 @@ public void test_lineUpMovesCaret() {
 	assertNotEquals(caretLocation, text.getCaret().getLocation());
 }
 
+
+@Test
+public void test_lineUpAndDownVisitEveryWrappedLine() {
+	shell.setVisible(true);
+	text.setWordWrap(true);
+	GC gc = new GC(text);
+	int width = gc.textExtent("mmmmmmmmmmm ").x + gc.textExtent("m").x / 2;
+	gc.dispose();
+	Rectangle trim = text.computeTrim(0, 0, width, 100);
+	text.setSize(trim.width, trim.height);
+	text.setText("mmmmmmmmmmm mm mmmmmmmmmm");
+	int[] lineY = { text.getLocationAtOffset(0).y, text.getLocationAtOffset(12).y, text.getLocationAtOffset(15).y };
+	assertTrue(lineY[0] < lineY[1] && lineY[1] < lineY[2], "text does not wrap into three lines");
+	assertEquals(lineY[0], text.getLocationAtOffset(11).y);
+	assertEquals(lineY[2], text.getLocationAtOffset(24).y);
+	text.setSelection(21);
+	text.invokeAction(ST.LINE_UP);
+	assertEquals(lineY[1], text.getCaret().getLocation().y, "caret not in second line after line up");
+	text.invokeAction(ST.LINE_UP);
+	assertEquals(lineY[0], text.getCaret().getLocation().y, "caret not in first line after line up");
+	text.setSelection(11);
+	text.invokeAction(ST.LINE_DOWN);
+	assertEquals(lineY[1], text.getCaret().getLocation().y, "caret not in second line after line down");
+	text.invokeAction(ST.LINE_DOWN);
+	assertEquals(lineY[2], text.getCaret().getLocation().y, "caret not in third line after line down");
+}
 
 @Test
 public void test_rangeSelectionKeepsCaret() {

@@ -2365,7 +2365,7 @@ long virtualCellDataProc (long tree_column, long cell, long tree_model, long ite
 				if (ptr [0] != 0) Cairo.cairo_surface_destroy (ptr [0]);
 			} else {
 				GTK.gtk_tree_model_get (tree_model, iter, modelIndex + CELL_PIXBUF, ptr, -1);
-				OS.g_object_set (cell, OS.gicon, ptr [0], 0);
+				OS.g_object_set (cell, OS.pixbuf, ptr [0], 0);
 				if (ptr [0] != 0) OS.g_object_unref (ptr [0]);
 			}
 		} else {
@@ -4847,7 +4847,6 @@ void updateCellImageBinding () {
 		// a renderer keeps the image of the last row, so drop it before the other property is bound
 		OS.g_object_set (pixbufRenderer, OS.surface, 0L, 0);
 		OS.g_object_set (pixbufRenderer, OS.pixbuf, 0L, 0);
-		OS.g_object_set (pixbufRenderer, OS.gicon, 0L, 0);
 		addPixbufAttributes (columnHandle, pixbufRenderer, modelIndex, surface);
 	}
 	GTK.gtk_widget_queue_draw (handle);
@@ -5123,9 +5122,10 @@ long gtk3_button_press_event (long widget, long event) {
 	 * When doing a DnD, GTK de-selects all other items except for the widget being dragged from. By disabling the selection function
 	 * in GTK in the case that additional items aren't being added (CTRL_MASK or SHIFT_MASK) and the item being dragged is already
 	 * selected, we can give the DnD handling to MOTION-NOTIFY. Seee Bug 503431
+	 * Drag and drop starts only from the left button, so other buttons keep the normal GTK selection handling.
 	 */
 	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) &&
-			OS.isWayland() && eventType == GDK.GDK_BUTTON_PRESS) {
+			OS.isWayland() && eventType == GDK.GDK_BUTTON_PRESS && eventButton[0] == 1) {
 	// check to see if there is another event coming in that is not a double/triple click, this is to prevent Bug 514531
 		long nextEvent = GDK.gdk_event_peek();
 		if (nextEvent == 0) {
@@ -5388,6 +5388,8 @@ void sendTreeDefaultSelection() {
 
 @Override
 long gtk3_button_release_event (long widget, long event) {
+	// the early returns below skip the cleanup in Control
+	motionDragStart = null;
 	double [] eventX = new double [1];
 	double [] eventY = new double [1];
 	GDK.gdk_event_get_coords(event, eventX, eventY);
@@ -5417,7 +5419,7 @@ long gtk3_button_release_event (long widget, long event) {
 	 * selected, we can give the DnD handling to MOTION-NOTIFY. On release, we can then re-enable the selection method
 	 * and also select the item in the tree by moving the selection logic to release instead. See Bug 503431.
 	 */
-	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) && OS.isWayland()) {
+	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) && OS.isWayland() && eventButton[0] == 1) {
 		long [] path = new long [1];
 		long selection = GTK.gtk_tree_view_get_selection (handle);
 		// free up the selection function on release.

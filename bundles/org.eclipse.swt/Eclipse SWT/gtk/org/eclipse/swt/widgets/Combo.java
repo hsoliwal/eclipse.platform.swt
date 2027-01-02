@@ -66,7 +66,7 @@ public class Combo extends Composite {
 	long entryTextHandle;
 	long buttonHandle, entryHandle, textRenderer, cellHandle, popupHandle, menuHandle,
 		buttonBoxHandle, cellBoxHandle, arrowHandle;
-	int lastEventTime, visibleCount = 10;
+	int visibleCount = 10;
 	long imContext;
 	long gdkEventKey = 0;
 	int fixStart = -1, fixEnd = -1;
@@ -657,9 +657,7 @@ void deregister () {
 
 @Override
 boolean filterKey (long event) {
-	int time = GDK.gdk_event_get_time (event);
-	if (time != lastEventTime) {
-		lastEventTime = time;
+	if (imShouldFilter (event)) {
 		long imContext = imContext ();
 		if (imContext != 0) {
             if (GTK.GTK4) {

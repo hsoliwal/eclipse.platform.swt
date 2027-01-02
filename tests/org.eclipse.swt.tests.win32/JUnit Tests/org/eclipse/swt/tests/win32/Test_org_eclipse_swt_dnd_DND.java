@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2019 Paul Pazderski and others.
+ * Copyright (c) 2019, 2026 Paul Pazderski and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -76,6 +76,8 @@ public class Test_org_eclipse_swt_dnd_DND {
 
 private Display display;
 private Shell shell;
+/* A press posted by postPress whose release is still owed, as when the listener posting it never ran */
+private boolean releaseOwed;
 
 @BeforeEach
 public void setUp() {
@@ -94,6 +96,12 @@ public void setUp() {
 
 @AfterEach
 public void tearDown() {
+	if (releaseOwed) {
+		Event up = new Event();
+		up.type = SWT.MouseUp;
+		up.button = 1;
+		display.post(up);
+	}
 	display.dispose();
 	assertTrue(display.isDisposed());
 }
@@ -256,16 +264,16 @@ public void testUrlTransfer() throws InterruptedException {
 @Test
 public void testMouseDownNotDelayedByDragSource() throws InterruptedException {
 	AtomicBoolean dragStarted = new AtomicBoolean();
-	addDragSource().addListener(DND.DragStart, event -> dragStarted.set(true));
+	addDragSource().addListener(DND.DragStart, ignored -> dragStarted.set(true));
 	AtomicBoolean mouseDownBeforeRelease = new AtomicBoolean();
 	AtomicBoolean releasePosted = new AtomicBoolean();
 	AtomicInteger mouseDownCount = new AtomicInteger();
 	AtomicInteger mouseUpCount = new AtomicInteger();
-	shell.addListener(SWT.MouseDown, event -> {
+	shell.addListener(SWT.MouseDown, ignored -> {
 		mouseDownBeforeRelease.set(!releasePosted.get());
 		mouseDownCount.incrementAndGet();
 	});
-	shell.addListener(SWT.MouseUp, event -> mouseUpCount.incrementAndGet());
+	shell.addListener(SWT.MouseUp, ignored -> mouseUpCount.incrementAndGet());
 
 	Display display = shell.getDisplay();
 	Event event = postMouseMoveToShell();
@@ -324,7 +332,7 @@ private void assertMouseUpAfterMouseDownListenerTookRelease(ReleaseTaker taker) 
 	AtomicBoolean released = new AtomicBoolean();
 	AtomicBoolean popupGotRelease = new AtomicBoolean();
 	AtomicInteger mouseUpCount = new AtomicInteger();
-	shell.addListener(SWT.MouseUp, event -> {
+	shell.addListener(SWT.MouseUp, ignored -> {
 		mouseUpCount.incrementAndGet();
 		released.set(true);
 	});
@@ -336,7 +344,7 @@ private void assertMouseUpAfterMouseDownListenerTookRelease(ReleaseTaker taker) 
 			// a popup under the cursor receives the release, as a dialog opened on MouseDown would
 			popupShell = new Shell(shell, SWT.NO_TRIM | SWT.ON_TOP);
 			popupShell.setBounds(display.map(shell, null, event.x - 20, event.y - 20, 40, 40));
-			popupShell.addListener(SWT.MouseUp, e -> {
+			popupShell.addListener(SWT.MouseUp, ignored -> {
 				popupGotRelease.set(true);
 				released.set(true);
 			});
@@ -401,11 +409,11 @@ public void testMouseDownPaintedBeforeDragDetection() throws InterruptedExceptio
 	AtomicBoolean mouseDownSeen = new AtomicBoolean();
 	AtomicBoolean paintedBeforeRelease = new AtomicBoolean();
 	AtomicBoolean releasePosted = new AtomicBoolean();
-	canvas.addListener(SWT.MouseDown, e -> {
+	canvas.addListener(SWT.MouseDown, ignored -> {
 		mouseDownSeen.set(true);
 		canvas.redraw();
 	});
-	canvas.addListener(SWT.Paint, e -> {
+	canvas.addListener(SWT.Paint, ignored -> {
 		if (mouseDownSeen.get() && !releasePosted.get()) paintedBeforeRelease.set(true);
 	});
 
@@ -447,9 +455,9 @@ private void assertFocusSetByMouseDownListenerIsKept(boolean focusAtTarget) thro
 	other.setBounds(150, 0, 100, 30);
 	Canvas canvas = new Canvas(shell, SWT.NONE);
 	canvas.setBounds(0, 0, 100, 100);
-	canvas.addListener(SWT.KeyDown, e -> {});
+	canvas.addListener(SWT.KeyDown, ignored -> {});
 	AtomicReference<Control> focusAtMouseDown = new AtomicReference<>();
-	canvas.addListener(SWT.MouseDown, e -> {
+	canvas.addListener(SWT.MouseDown, ignored -> {
 		focusAtMouseDown.set(shell.getDisplay().getFocusControl());
 		other.setFocus();
 	});
@@ -490,9 +498,9 @@ public void testMouseDownListenerRunsWithCapture() throws InterruptedException {
 	source.setTransfer(TextTransfer.getInstance());
 	AtomicInteger pressedUps = new AtomicInteger();
 	AtomicInteger siblingUps = new AtomicInteger();
-	pressed.addListener(SWT.MouseUp, e -> pressedUps.incrementAndGet());
-	sibling.addListener(SWT.MouseUp, e -> siblingUps.incrementAndGet());
-	pressed.addListener(SWT.MouseDown, e -> {
+	pressed.addListener(SWT.MouseUp, ignored -> pressedUps.incrementAndGet());
+	sibling.addListener(SWT.MouseUp, ignored -> siblingUps.incrementAndGet());
+	pressed.addListener(SWT.MouseDown, ignored -> {
 		postMoveAndRelease(sibling.toDisplay(50, 50));
 		try {
 			SwtWin32TestUtil.processEvents(display, 2000, () -> pressedUps.get() + siblingUps.get() != 0);
@@ -504,8 +512,7 @@ public void testMouseDownListenerRunsWithCapture() throws InterruptedException {
 	Event event = postMouseMoveToShell();
 	event.button = 1;
 	event.count = 1;
-	event.type = SWT.MouseDown;
-	display.post(event);
+	postPress(event);
 	SwtWin32TestUtil.processEvents(display, 3000, () -> pressedUps.get() + siblingUps.get() != 0);
 	SwtWin32TestUtil.processEvents(display, 200, null);
 	assertEquals(1, pressedUps.get(), "The pressed control must get the release.");
@@ -544,10 +551,10 @@ private void assertCaptureHandedOverByMouseDownListenerIsKept(boolean releaseInL
 	});
 	AtomicInteger pressedUps = new AtomicInteger();
 	AtomicInteger capturingUps = new AtomicInteger();
-	pressed.addListener(SWT.MouseUp, e -> pressedUps.incrementAndGet());
-	capturing.addListener(SWT.MouseUp, e -> capturingUps.incrementAndGet());
+	pressed.addListener(SWT.MouseUp, ignored -> pressedUps.incrementAndGet());
+	capturing.addListener(SWT.MouseUp, ignored -> capturingUps.incrementAndGet());
 	AtomicBoolean mouseDownSeen = new AtomicBoolean();
-	pressed.addListener(SWT.MouseDown, e -> {
+	pressed.addListener(SWT.MouseDown, ignored -> {
 		mouseDownSeen.set(true);
 		capturing.setCapture(true);
 		// leave the drag rectangle and release
@@ -564,8 +571,7 @@ private void assertCaptureHandedOverByMouseDownListenerIsKept(boolean releaseInL
 	Event event = postMouseMoveToShell();
 	event.button = 1;
 	event.count = 1;
-	event.type = SWT.MouseDown;
-	display.post(event);
+	postPress(event);
 	SwtWin32TestUtil.processEvents(display, 3000, () -> dragStarted.get() || pressedUps.get() + capturingUps.get() != 0);
 	SwtWin32TestUtil.processEvents(display, 200, null);
 	assertTrue(mouseDownSeen.get(), "No MouseDown received.");
@@ -603,9 +609,9 @@ private void assertDragDetectionAfterMouseDown(boolean switchOff) throws Interru
 		e.doit = false;
 	});
 	AtomicInteger mouseUpCount = new AtomicInteger();
-	pressed.addListener(SWT.MouseUp, e -> mouseUpCount.incrementAndGet());
+	pressed.addListener(SWT.MouseUp, ignored -> mouseUpCount.incrementAndGet());
 	AtomicBoolean mouseDownSeen = new AtomicBoolean();
-	pressed.addListener(SWT.MouseDown, e -> {
+	pressed.addListener(SWT.MouseDown, ignored -> {
 		mouseDownSeen.set(true);
 		if (switchOff) pressed.setDragDetect(false);
 		// leave the drag rectangle and release, both handled only after this listener returned
@@ -615,8 +621,7 @@ private void assertDragDetectionAfterMouseDown(boolean switchOff) throws Interru
 	Event event = postMouseMoveToShell();
 	event.button = 1;
 	event.count = 1;
-	event.type = SWT.MouseDown;
-	display.post(event);
+	postPress(event);
 	SwtWin32TestUtil.processEvents(display, 3000, () -> dragStarted.get() || mouseUpCount.get() != 0);
 	SwtWin32TestUtil.processEvents(display, 200, null);
 	assertTrue(mouseDownSeen.get(), "No MouseDown received.");
@@ -624,6 +629,74 @@ private void assertDragDetectionAfterMouseDown(boolean switchOff) throws Interru
 	if (switchOff) {
 		assertEquals(1, mouseUpCount.get(), "MouseUp must be sent exactly once.");
 	}
+}
+
+/**
+ * A MouseDown listener may dispose the pressed control.
+ */
+@Test
+public void testMouseDownListenerDisposesControl() throws InterruptedException {
+	shell.setLayout(null);
+	Canvas pressed = new Canvas(shell, SWT.NONE);
+	pressed.setBounds(0, 0, 100, 100);
+	DragSource source = new DragSource(pressed, DND.DROP_COPY);
+	source.setTransfer(TextTransfer.getInstance());
+	AtomicBoolean mouseDownSeen = new AtomicBoolean();
+	pressed.addListener(SWT.MouseDown, ignored -> {
+		mouseDownSeen.set(true);
+		pressed.dispose();
+		postMoveAndRelease(shell.toDisplay(50, 50));
+	});
+
+	Event event = postMouseMoveToShell();
+	event.button = 1;
+	event.count = 1;
+	postPress(event);
+	SwtWin32TestUtil.processEvents(display, 3000, pressed::isDisposed);
+	SwtWin32TestUtil.processEvents(display, 200, null);
+	assertTrue(mouseDownSeen.get(), "No MouseDown received.");
+}
+
+/**
+ * A MouseDown listener that moves the pressed control must not move the drag rectangle away from the press.
+ */
+@Test
+public void testMouseDownListenerMovingControlKeepsDragRectangle() throws InterruptedException {
+	shell.setLayout(null);
+	Canvas pressed = new Canvas(shell, SWT.NONE);
+	pressed.setBounds(0, 0, 200, 100);
+	DragSource source = new DragSource(pressed, DND.DROP_COPY);
+	source.setTransfer(TextTransfer.getInstance());
+	AtomicBoolean dragStarted = new AtomicBoolean();
+	source.addListener(DND.DragStart, e -> {
+		dragStarted.set(true);
+		e.doit = false;
+	});
+	AtomicInteger mouseUpCount = new AtomicInteger();
+	pressed.addListener(SWT.MouseUp, ignored -> mouseUpCount.incrementAndGet());
+	AtomicBoolean mouseDownSeen = new AtomicBoolean();
+	pressed.addListener(SWT.MouseDown, ignored -> {
+		mouseDownSeen.set(true);
+		pressed.setLocation(40, 0);
+		// a move by one pixel stays inside the drag rectangle of the press
+		postMoveAndRelease(shell.toDisplay(51, 50));
+	});
+
+	Event event = postMouseMoveToShell();
+	event.button = 1;
+	event.count = 1;
+	postPress(event);
+	SwtWin32TestUtil.processEvents(display, 3000, () -> dragStarted.get() || mouseUpCount.get() != 0);
+	SwtWin32TestUtil.processEvents(display, 200, null);
+	assertTrue(mouseDownSeen.get(), "No MouseDown received.");
+	assertFalse(dragStarted.get(), "A move inside the drag rectangle of the press must not start a drag.");
+	assertEquals(1, mouseUpCount.get(), "MouseUp must be sent exactly once.");
+}
+
+private void postPress(Event event) {
+	event.type = SWT.MouseDown;
+	display.post(event);
+	releaseOwed = true;
 }
 
 private DragSource addDragSource() {
@@ -657,6 +730,7 @@ private void postMoveAndRelease(Point displayLocation) {
 	up.type = SWT.MouseUp;
 	up.button = 1;
 	display.post(up);
+	releaseOwed = false;
 }
 
 /**
