@@ -197,12 +197,21 @@ public static sealed class OfFloat extends Point permits Point.WithMonitor {
  * placed on the display. The monitor awareness makes it easy to scale and
  * translate the points between pixels and points.
  *
+ * A non-null monitor cannot be serialized by an ordinary object stream.
+ * Custom streams can replace it on output and resolve it on input.
+ *
  * @since 3.131
  * @noreference This class is not intended to be referenced by clients
  */
 public static final class WithMonitor extends Point.OfFloat {
 
 	private static final long serialVersionUID = 6077427420686999194L;
+
+	// Bind the historical stream field to the live reference so replacement hooks can see it.
+	@Serial
+	private static final ObjectStreamField[] serialPersistentFields = {
+		new ObjectStreamField("monitor", Monitor.class)
+	};
 
 	private final Monitor monitor;
 

@@ -533,12 +533,21 @@ public static sealed class OfFloat extends Rectangle permits Rectangle.WithMonit
  * placed on the display. The monitor awareness makes it easy to scale and
  * translate the rectangles between pixels and points.
  *
+ * A non-null monitor cannot be serialized by an ordinary object stream.
+ * Custom streams can replace it on output and resolve it on input.
+ *
  * @since 3.131
  * @noreference This class is not intended to be referenced by clients
  */
 public static final class WithMonitor extends Rectangle.OfFloat {
 
 	private static final long serialVersionUID = 5041911840525116925L;
+
+	// Bind the historical stream field to the live reference so replacement hooks can see it.
+	@Serial
+	private static final ObjectStreamField[] serialPersistentFields = {
+		new ObjectStreamField("monitor", Monitor.class)
+	};
 
 	private final Monitor monitor;
 

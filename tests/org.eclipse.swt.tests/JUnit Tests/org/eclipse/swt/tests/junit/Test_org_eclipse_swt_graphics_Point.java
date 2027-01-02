@@ -17,7 +17,15 @@ package org.eclipse.swt.tests.junit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.io.ObjectStreamClass;
+import java.lang.reflect.Modifier;
 
 import org.eclipse.swt.graphics.Point;
 import org.junit.jupiter.api.Test;
@@ -28,6 +36,30 @@ import org.junit.jupiter.api.Test;
  * @see org.eclipse.swt.graphics.Point
  */
 public class Test_org_eclipse_swt_graphics_Point{
+
+@Test
+public void test_monitorStreamFieldIsBound() throws NoSuchFieldException {
+	var type = Point.WithMonitor.class;
+	var field = type.getDeclaredField("monitor");
+	var streamField = ObjectStreamClass.lookup(type).getField("monitor");
+	assertNotNull(streamField);
+	assertEquals(field.getType(), streamField.getType());
+	assertFalse(Modifier.isTransient(field.getModifiers()));
+}
+
+@Test
+public void test_serializeWithoutMonitor() throws Exception {
+	var original = new Point.WithMonitor(3, -4, null);
+	var bytes = new ByteArrayOutputStream();
+	try (var output = new ObjectOutputStream(bytes)) {
+		output.writeObject(original);
+	}
+	try (var input = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+		var copy = (Point.WithMonitor) input.readObject();
+		assertEquals(original, copy);
+		assertNull(copy.getMonitor());
+	}
+}
 
 @Test
 public void test_ConstructorII() {
