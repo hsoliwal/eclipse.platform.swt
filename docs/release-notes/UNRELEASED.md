@@ -25,16 +25,19 @@
 ## Read this first
 
 - **The committed native libraries do not match the Java code.**
-  - `Library.java` (`REVISION = 24`) and `make_common.mak` (`rev=24`) expect
-    native revision `4975r24` since `969ea2ba5c` (2026-11-15).
-  - The eight built fragments contain only `4975r19` and `4975r23` libraries.
-    The `4975r23` libraries are the same Git LFS objects as the upstream base's,
-    so they cannot contain the native functions this fork added (for example in
-    the GTK and win32 `os_custom.c`).
+  - `Library.java` (`MINOR_VERSION = 976`, `REVISION = 18`) and
+    `make_common.mak` expect native revision `4976r18` since the merge of
+    upstream `45fd627736` (see "Merge of upstream through `45fd627736`").
+    Before that merge the fork expected `4975r24` (`969ea2ba5c`, 2026-11-15),
+    which was never committed either; older notes below still name it.
+  - The eight built fragments contain only `4975r19` and upstream's `4976r17`
+    libraries. The `4976r17` libraries are upstream's Git LFS objects, so they
+    cannot contain the native functions this fork added (for example in the
+    GTK and win32 `os_custom.c`).
   - A build without `-Dnative=<ws.os.arch>` therefore packages libraries that
     this Java code does not load. Natives must be rebuilt for every platform.
   - #644 added twelve GTK native functions for `GLCanvas` (in `os.c`,
-    `gtk3.c` and `gtk4.c`), so the `4975r24` rebuild must include them. #649
+    `gtk3.c` and `gtk4.c`), so the rebuild must include them. #649
     reports that the seven GTK3 `4975r24` libraries compiled and linked in the
     author's local build of its base `10af78f6`, which predates #644; no
     rebuilt library is committed.
@@ -75,8 +78,9 @@
 These are owner decisions. These notes do not decide them.
 
 - **Native rebuild.** Rebuild the natives of every built platform from this
-  source at revision `4975r24`, including the GTK `GLCanvas` functions of
-  #644. This needs the per-OS CI. Whether to remove the `4975r19` copies is
+  source at revision `4976r18`, including the GTK `GLCanvas` functions of
+  #644. Upstream's next native build can also be named `4976r18` with different
+  content; raise the fork's revision again if both could share a library cache. This needs the per-OS CI. Whether to remove the `4975r19` copies is
   part of the same decision.
 - **CI of record.** Re-enable GitHub Actions for this repository, or name
   another CI whose results count for a release.
@@ -299,6 +303,25 @@ restriction tag:
   needs the `java.management` module.
 - **New event type numbers 57, 58 and 59** (`PartVisible`, `PartHidden`,
   `Viewport`). Upstream's highest is 56 (`EmptinessChanged`).
+
+## Merge of upstream through `45fd627736`
+
+#671 merges the 195 upstream commits after the base `33f096091f`. Every widget
+keeps its own viewport, and every upstream fix is kept except as listed here.
+
+- **Java 21 stays the minimum.** Upstream now requires Java 25 and uses unnamed
+  lambda parameters (`_`), the `AutoCloseable` `Inflater` and `Deflater`, and
+  the foreign function API (`WebKitFFM`). Here the parameters have names, the
+  compressors are ended in `finally`, and the WebKitGTK binding stays JNI. The
+  EGL probe of `c4ab7c2a10` calls the foreign function API by reflection and is
+  skipped where that API is not available.
+- **Native revision `4976r18`.** Both sides changed native sources, so neither
+  upstream's `4976r17` nor an older library matches them. Rebuild the natives.
+- **Snippets.** Upstream's Snippet394 and Snippet396 are added as Snippet398
+  and Snippet399, because the fork's snippets with those numbers are different
+  examples.
+- **Not tested.** No native library was built and no UI test was run for this
+  merge.
 
 ## Changes in #641 to #655
 

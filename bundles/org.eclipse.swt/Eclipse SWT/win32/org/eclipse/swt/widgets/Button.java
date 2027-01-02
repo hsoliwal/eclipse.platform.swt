@@ -57,7 +57,7 @@ public class Button extends Control {
 	String text = "";
 	Image image, disabledImage;
 	ImageList imageList;
-	boolean ignoreMouse, grayed, useDarkModeExplorerTheme;
+	boolean ignoreMouse, grayed;
 	static final int MARGIN = 4;
 	private int checkWidth, checkHeight;
 	static /*final*/ boolean COMMAND_LINK = false;
@@ -520,8 +520,12 @@ void createHandle () {
 		state |= DRAW_BACKGROUND;
 	}
 
-	useDarkModeExplorerTheme = display.useDarkModeExplorerTheme;
 	maybeEnableDarkSystemTheme();
+}
+
+@Override
+void updateDarkSystemTheme() {
+	applyDarkSystemTheme(handle, display.useDarkModeExplorerTheme);
 }
 
 private boolean customBackgroundDrawing() {
@@ -1459,7 +1463,7 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 
 						int inset = 2;
 						int radius = 3;
-						if (useDarkModeExplorerTheme && OsVersion.IS_WIN11_21H2) {
+						if (display.useDarkModeExplorerTheme && OsVersion.IS_WIN11_21H2) {
 							// On Win11, Light theme and Dark theme images have different sizes
 							inset = 1;
 							radius = 4;
@@ -1493,6 +1497,7 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 						int border = isRadioOrCheck() ? 0 : 3;
 						int left = nmcd.left + border;
 						int right = nmcd.right - border;
+						int textLeftAfterImage = -1;
 						if (image != null) {
 							GCData data = new GCData();
 							data.device = display;
@@ -1508,6 +1513,8 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 							int zoom = getAutoscalingZoom();
 							gc.drawImage (image, DPIUtil.pixelToPoint(x, zoom), DPIUtil.pixelToPoint(y, zoom));
 							gc.dispose ();
+							// computeLeftMargin() already aligns image and text as one group, like the native button
+							if (!isRadioOrCheck()) textLeftAfterImage = x + imageWidth + MARGIN;
 						}
 
 						left += isRadioOrCheck()
@@ -1529,7 +1536,12 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 						}
 						OS.DrawText(nmcd.hdc, buffer, buffer.length, textRect, flags | OS.DT_CALCRECT);
 						OS.OffsetRect(textRect, 0, Math.max(0, (nmcd.bottom  - textRect.bottom - border) / 2));
-						if ((style & SWT.LEFT) != 0) {
+						if (image != null) {
+							flags |= OS.DT_LEFT;
+							if (textLeftAfterImage >= 0) {
+								OS.OffsetRect(textRect, textLeftAfterImage - textRect.left, 0);
+							}
+						} else if ((style & SWT.LEFT) != 0) {
 							flags |= OS.DT_LEFT;
 						} else if ((style & SWT.RIGHT) != 0) {
 							flags |= OS.DT_RIGHT;
@@ -1547,7 +1559,7 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 							RECT focusRect = new RECT ();
 							if (isRadioOrCheck()) {
 								if (text.length() > 0) {
-									OS.SetRect(focusRect, textRect.left-1, textRect.top, Math.min(nmcd.right, textRect.right+1), Math.min(nmcd.bottom, textRect.bottom+1));
+									OS.SetRect(focusRect, textRect.left-1, Math.max(nmcd.top, textRect.top-1), Math.min(nmcd.right, textRect.right+1), Math.min(nmcd.bottom, textRect.bottom+1));
 								} else {
 									/*
 									 * With custom foreground, draw focus rectangle for CheckBox
@@ -1557,17 +1569,24 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 									OS.SetRect (focusRect, nmcd.left+1+radioOrCheckTextPadding, nmcd.top, nmcd.right-2, nmcd.bottom-1);
 								}
 							} else {
-								OS.SetRect (focusRect, nmcd.left+4, nmcd.top+4, nmcd.right-4, nmcd.bottom-4);
+								int inset = display.useDarkModeExplorerTheme && OsVersion.IS_WIN11_21H2 ? 3 : 4;
+								OS.SetRect (focusRect, nmcd.left+inset, nmcd.top+inset, nmcd.right-inset, nmcd.bottom-inset);
 							}
-							// DrawFocusRect() inverts the pixels, which is an arbitrary color on a custom background.
-							long pen = OS.CreatePen(OS.PS_DOT, 1, foreground);
-							OS.SaveDC(nmcd.hdc);
-							OS.SelectObject(nmcd.hdc, pen);
-							OS.SelectObject(nmcd.hdc, OS.GetStockObject(OS.NULL_BRUSH));
-							OS.SetBkMode(nmcd.hdc, OS.TRANSPARENT);
-							OS.Rectangle(nmcd.hdc, focusRect.left, focusRect.top, focusRect.right, focusRect.bottom);
-							OS.RestoreDC(nmcd.hdc, -1);
-							OS.DeleteObject(pen);
+							if (display.useDarkModeExplorerTheme && !isRadioOrCheck()) {
+								// Native dark buttons draw the focus dots 0x20 darker than the face; DrawFocusRect() XORs its pattern with the DC colors
+								int face = background != -1 ? background : 0x333333;
+								int dots = 0;
+								for (int shift = 0; shift < 24; shift += 8) {
+									dots |= Math.max(0, ((face >> shift) & 0xFF) - 0x20) << shift;
+								}
+								OS.SaveDC(nmcd.hdc);
+								OS.SetTextColor(nmcd.hdc, 0);
+								OS.SetBkColor(nmcd.hdc, face ^ dots);
+								OS.DrawFocusRect(nmcd.hdc, focusRect);
+								OS.RestoreDC(nmcd.hdc, -1);
+							} else {
+								drawFocusRect(nmcd.hdc, focusRect, foreground);
+							}
 						}
 						return new LRESULT (OS.CDRF_SKIPDEFAULT);
 					}
@@ -1577,6 +1596,38 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 			break;
 	}
 	return super.wmNotifyChild (hdr, wParam, lParam);
+}
+
+/**
+ * Draws the dotted focus frame of DrawFocusRect() in the given color, without inverting the pixels below it.
+ */
+static void drawFocusRect(long hdc, RECT rect, int color) {
+	int width = Math.max(1, OS.GetSystemMetrics(OS.SM_CXFOCUSBORDER));
+	int height = Math.max(1, OS.GetSystemMetrics(OS.SM_CYFOCUSBORDER));
+	byte[] checkerboard = new byte[16];
+	for (int row = 0; row < 8; row++) {
+		checkerboard[row * 2] = (byte) (row % 2 == 0 ? 0x55 : 0xAA);
+	}
+	long bitmap = OS.CreateBitmap(8, 8, 1, 1, checkerboard);
+	long brush = OS.CreatePatternBrush(bitmap);
+	OS.SaveDC(hdc);
+	OS.SelectObject(hdc, brush);
+	// Clear the dots with AND, then set them to the color with OR; set bits take the background color.
+	int[][] passes = {{0xFFFFFF, 0, 0xA000C9}, {0, color, 0xFA0089}};
+	for (int[] pass : passes) {
+		OS.SetTextColor(hdc, pass[0]);
+		OS.SetBkColor(hdc, pass[1]);
+		int inner = rect.bottom - rect.top - 2 * height;
+		OS.PatBlt(hdc, rect.left, rect.top, rect.right - rect.left, height, pass[2]);
+		OS.PatBlt(hdc, rect.left, rect.bottom - height, rect.right - rect.left, height, pass[2]);
+		if (inner > 0) {
+			OS.PatBlt(hdc, rect.left, rect.top + height, width, inner, pass[2]);
+			OS.PatBlt(hdc, rect.right - width, rect.top + height, width, inner, pass[2]);
+		}
+	}
+	OS.RestoreDC(hdc, -1);
+	OS.DeleteObject(brush);
+	OS.DeleteObject(bitmap);
 }
 
 static int getThemeStateId(int style, boolean pressed, boolean enabled) {

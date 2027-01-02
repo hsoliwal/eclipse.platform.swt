@@ -13,6 +13,8 @@
  *******************************************************************************/
 package org.eclipse.swt.tests.junit;
 
+import static org.eclipse.swt.tests.junit.SwtTestUtil.JENKINS_DETECT_ENV_VAR;
+import static org.eclipse.swt.tests.junit.SwtTestUtil.JENKINS_DETECT_REGEX;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,12 +39,18 @@ import org.eclipse.swt.events.SelectionAdapter;
 import org.eclipse.swt.events.SelectionEvent;
 import org.eclipse.swt.events.ShellEvent;
 import org.eclipse.swt.events.ShellListener;
+import org.eclipse.swt.graphics.Color;
+import org.eclipse.swt.graphics.GC;
+import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.Point;
+import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.graphics.Region;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Shell;
@@ -50,6 +58,7 @@ import org.eclipse.swt.widgets.Text;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 /**
  * Automated Test Suite for class org.eclipse.swt.widgets.Shell
@@ -449,10 +458,7 @@ public void test_getImeInputMode() {
 @Override
 @Test
 public void test_getLocation() {
-	//Setting location for Windows is not supported in GTK4
-	if (SwtTestUtil.isGTK4()) {
-		return;
-	}
+	assumeFalse(SwtTestUtil.isGTK4(), "setting the location of a shell is not supported on GTK4");
 	shell.setLocation(10,15);
 	assertEquals(10, shell.getLocation().x);
 	assertEquals(15, shell.getLocation().y);
@@ -504,13 +510,8 @@ public void test_open() {
 
 @Test
 public void test_setActive() {
-	if (SwtTestUtil.isGTK || SwtTestUtil.isCocoa) {
-		//TODO Fix GTK and Cocoa failure.
-		if (SwtTestUtil.verbose) {
-			System.out.println("Excluded test_setActive(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_widgets_Shell))");
-		}
-		return;
-	}
+	// TODO Fix GTK and Cocoa failure.
+	assumeFalse(SwtTestUtil.isGTK || SwtTestUtil.isCocoa, "known failure on GTK and Cocoa");
 	/* Create shell2 and make it active. */
 	Shell shell2 = new Shell();
 	shell2.setText("Shell2");
@@ -718,33 +719,32 @@ public void test_activateEventSend() throws InterruptedException {
 @Tag("gtk4-todo")
 @Test
 public void test_setBounds() throws Exception {
-	if (SwtTestUtil.isX11()) {
-		Rectangle bounds = new Rectangle(100, 200, 200, 200);
-		Rectangle bounds2 = new Rectangle(150, 250, 250, 250);
+	assumeTrue(SwtTestUtil.isX11(), "regression test for GTK on X11, Wayland has no absolute positioning");
+	Rectangle bounds = new Rectangle(100, 200, 200, 200);
+	Rectangle bounds2 = new Rectangle(150, 250, 250, 250);
 
-		StringBuilder log = new StringBuilder();
-		int[] styles = { SWT.NO_TRIM, SWT.BORDER, SWT.RESIZE, SWT.TITLE | SWT.BORDER, SWT.TITLE | SWT.RESIZE, SWT.TITLE };
-		for (int i = 0; i < styles.length; i++) {
-			Shell testShell = new Shell(shell, styles[i]);
-			try {
-				testShell.setBounds(bounds);
-				logUnlessEquals(log, i + ".1: style 0x" + Integer.toHexString(styles[i]), bounds, testShell.getBounds());
+	StringBuilder log = new StringBuilder();
+	int[] styles = { SWT.NO_TRIM, SWT.BORDER, SWT.RESIZE, SWT.TITLE | SWT.BORDER, SWT.TITLE | SWT.RESIZE, SWT.TITLE };
+	for (int i = 0; i < styles.length; i++) {
+		Shell testShell = new Shell(shell, styles[i]);
+		try {
+			testShell.setBounds(bounds);
+			logUnlessEquals(log, i + ".1: style 0x" + Integer.toHexString(styles[i]), bounds, testShell.getBounds());
 
-				testShell.open();
-				logUnlessEquals(IS_GTK_BUG_445900 ? System.out : log, i + ".2: style 0x" + Integer.toHexString(styles[i]), bounds, testShell.getBounds());
+			testShell.open();
+			logUnlessEquals(IS_GTK_BUG_445900 ? System.out : log, i + ".2: style 0x" + Integer.toHexString(styles[i]), bounds, testShell.getBounds());
 
-				testShell.setBounds(bounds);
-				logUnlessEquals(log, i + ".3: style 0x" + Integer.toHexString(styles[i]), bounds, testShell.getBounds());
+			testShell.setBounds(bounds);
+			logUnlessEquals(log, i + ".3: style 0x" + Integer.toHexString(styles[i]), bounds, testShell.getBounds());
 
-				testShell.setBounds(bounds2);
-				logUnlessEquals(log, i + ".4: style 0x" + Integer.toHexString(styles[i]), bounds2, testShell.getBounds());
-			} finally {
-				testShell.dispose();
-			}
+			testShell.setBounds(bounds2);
+			logUnlessEquals(log, i + ".4: style 0x" + Integer.toHexString(styles[i]), bounds2, testShell.getBounds());
+		} finally {
+			testShell.dispose();
 		}
-		if (log.length() > 0) {
-			fail(log.toString());
-		}
+	}
+	if (log.length() > 0) {
+		fail(log.toString());
 	}
 }
 
@@ -775,6 +775,7 @@ public void a_test_setRegion() {
 	assertTrue(shell2.getRegion().isDisposed());
 	shell2.setRegion(null);
 	assertNull(shell2.getRegion());
+	shell2.dispose();
 }
 @Override
 @Test
@@ -1089,6 +1090,93 @@ public void test_Issue450_NoShellActivateOnSetFocus() {
 	}
 }
 
+/**
+ * A control that got the focus programmatically while its shell was active must
+ * not get the focus back when the shell is activated the next time, if the
+ * user has moved the focus to another control in the meantime.
+ */
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+@Tag("gtk4-todo")
+@Tag("gtk3-wayland-todo")
+public void test_Issue3963_FocusSetByUserIsKeptOnShellActivate() throws InterruptedException {
+	Display display = shell.getDisplay();
+
+	// First shell
+	final Shell shell1 = new Shell(shell);
+	shell1.setText("shell1");
+	shell1.setLayout(new GridLayout()); // without layout the text controls will have zero size
+	final Text text11 = new Text(shell1, SWT.BORDER | SWT.SINGLE);
+	final Text text12 = new Text(shell1, SWT.BORDER | SWT.SINGLE);
+
+	// Second shell
+	final Shell shell2 = new Shell(shell);
+	shell2.setText("shell2");
+	shell2.setLayout(new GridLayout());
+	new Text(shell2, SWT.BORDER | SWT.SINGLE);
+
+	try {
+		SwtTestUtil.waitShellActivate(shell1::open, shell1);
+		assertSame(display.getActiveShell(), shell1);
+
+		// the application sets the focus while the shell is active
+		assertTrue(text12.setFocus());
+		assertTrue(text12.isFocusControl());
+
+		// the user moves the focus with a mouse click
+		Point size = text11.getSize();
+		Point location = text11.toDisplay(size.x / 2, size.y / 2);
+		Event event = new Event();
+		event.type = SWT.MouseMove;
+		event.x = location.x;
+		event.y = location.y;
+		assumeTrue(display.post(event), "Display.post is not available");
+		// the button events are posted at the cursor location, so let the cursor arrive first
+		SwtTestUtil.processEvents(3000, () -> location.equals(display.getCursorLocation()));
+		event = new Event();
+		event.type = SWT.MouseDown;
+		event.button = 1;
+		assumeTrue(display.post(event), "Display.post is not available");
+		event = new Event();
+		event.type = SWT.MouseUp;
+		event.button = 1;
+		assumeTrue(display.post(event), "Display.post is not available");
+		SwtTestUtil.processEvents(3000, text11::isFocusControl);
+		assumeTrue(text11.isFocusControl(), "The posted mouse click did not arrive");
+
+		// deactivate the shell and activate it again
+		SwtTestUtil.waitShellActivate(shell2::open, shell2);
+		assertSame(display.getActiveShell(), shell2);
+		SwtTestUtil.waitShellActivate(shell1::setActive, shell1);
+		assertSame(display.getActiveShell(), shell1);
+
+		assertTrue(text11.isFocusControl(), "The focus went back to the control that had been focused programmatically");
+	} finally {
+		shell2.dispose();
+		shell1.dispose();
+	}
+}
+
+/**
+ * Opening a shell that is already open and active must not move the focus away
+ * from the control that was focused programmatically.
+ */
+@Test
+@Tag("gtk4-wayland-todo")
+public void test_Issue3963_FocusIsKeptWhenOpenIsCalledAgain() {
+	shell.setLayout(new GridLayout()); // without layout the text controls will have zero size
+	new Text(shell, SWT.BORDER | SWT.SINGLE);
+	final Text text2 = new Text(shell, SWT.BORDER | SWT.SINGLE);
+
+	SwtTestUtil.waitShellActivate(shell::open, shell);
+	assertTrue(text2.setFocus());
+	assertTrue(text2.isFocusControl());
+
+	shell.open();
+	SwtTestUtil.processEvents();
+	assertTrue(text2.isFocusControl(), "The focus was moved to another control");
+}
+
 @Test
 public void test_onTopChildShellDisposedInFocusOut() throws InterruptedException {
 	shell.setLayout(new FillLayout());
@@ -1112,22 +1200,24 @@ public void test_onTopChildShellDisposedInFocusOut() throws InterruptedException
 }
 
 @Test
+public void test_onTopShellWithOnTopParentAndGrandparent() {
+	Shell level1 = new Shell(shell, SWT.ON_TOP);
+	Shell level2 = new Shell(level1, SWT.ON_TOP);
+	Shell level3 = new Shell(level2, SWT.ON_TOP);
+	assertSame(level2, level3.getParent());
+}
+
+@Test
 @Override
 public void test_setLocationLorg_eclipse_swt_graphics_Point() {
-	//Setting location for Windows is not supported in GTK4
-	if (SwtTestUtil.isGTK4()) {
-		return;
-	}
+	assumeFalse(SwtTestUtil.isGTK4(), "setting the location of a shell is not supported on GTK4");
 	super.test_setLocationLorg_eclipse_swt_graphics_Point();
 }
 
 @Test
 @Override
 public void test_setLocationII() {
-	//Setting location for Windows is not supported in GTK4
-	if (SwtTestUtil.isGTK4()) {
-		return;
-	}
+	assumeFalse(SwtTestUtil.isGTK4(), "setting the location of a shell is not supported on GTK4");
 	super.test_setLocationII();
 }
 
@@ -1415,6 +1505,33 @@ public void test_popupLocationRoundTrip() throws InterruptedException {
 		}
 	} finally {
 		popup.dispose();
+	}
+}
+
+@Test
+public void test_print_drawsShellBackground() {
+	assumeTrue(SwtTestUtil.isCocoa, "the shell background is checked on Cocoa");
+	Shell printed = new Shell(shell.getDisplay(), SWT.NO_TRIM);
+	Image image = new Image(printed.getDisplay(), 300, 200);
+	try {
+		printed.setBackground(printed.getDisplay().getSystemColor(SWT.COLOR_WHITE));
+		printed.setBounds(0, 0, 300, 200);
+		Composite child = new Composite(printed, SWT.NONE);
+		child.setBackground(printed.getDisplay().getSystemColor(SWT.COLOR_RED));
+		child.setBounds(10, 10, 30, 30);
+		printed.open();
+		SwtTestUtil.processEvents();
+		GC gc = new GC(image);
+		gc.setBackground(new Color(255, 0, 255));
+		gc.fillRectangle(0, 0, 300, 200);
+		assertTrue(printed.print(gc));
+		gc.dispose();
+		ImageData data = image.getImageData();
+		assertEquals(new RGB(255, 255, 255), data.palette.getRGB(data.getPixel(150, 100)), "shell background");
+		assertEquals(new RGB(255, 0, 0), data.palette.getRGB(data.getPixel(20, 20)), "child");
+	} finally {
+		image.dispose();
+		printed.dispose();
 	}
 }
 }

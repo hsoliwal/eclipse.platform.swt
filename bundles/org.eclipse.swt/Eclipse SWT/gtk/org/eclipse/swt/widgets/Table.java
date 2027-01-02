@@ -1983,7 +1983,7 @@ long virtualCellDataProc (long tree_column, long cell, long tree_model, long ite
 				if (ptr [0] != 0) Cairo.cairo_surface_destroy (ptr [0]);
 			} else {
 				GTK.gtk_tree_model_get (tree_model, iter, modelIndex + CELL_PIXBUF, ptr, -1);
-				OS.g_object_set (cell, OS.gicon, ptr [0], 0);
+				OS.g_object_set (cell, OS.pixbuf, ptr [0], 0);
 				if (ptr [0] != 0) OS.g_object_unref (ptr [0]);
 			}
 		} else {
@@ -3633,26 +3633,28 @@ GdkRGBA getContextColorGdkRGBA () {
 }
 
 TableItem getFocusItem () {
+	int index = getFocusIndex ();
+	if (index < 0) return null;
+	if (usesBoundedVirtualView ()) return getItem (index);
+	TableItem item = _getItem (index);
+	if (item != null) {
+		item.pinVirtualFacade ();
+	}
+	return item;
+}
+
+int getFocusIndex () {
 	if (usesBoundedVirtualView ()) {
-		return virtualFocusIndex >= 0 && virtualFocusIndex < itemCount ? getItem (virtualFocusIndex) : null;
+		return virtualFocusIndex < itemCount ? virtualFocusIndex : -1;
 	}
 	long [] path = new long [1];
 	GTK.gtk_tree_view_get_cursor (handle, path, null);
-    if (path [0] == 0) {
-        return null;
-    }
-	TableItem item = null;
+	if (path [0] == 0) return -1;
+	int [] index = new int []{-1};
 	long indices = GTK.gtk_tree_path_get_indices (path [0]);
-	if (indices != 0) {
-		int [] index = new int []{-1};
-		C.memmove (index, indices, 4);
-		item = _getItem (index [0]);
-        if (item != null) {
-            item.pinVirtualFacade();
-        }
-	}
+	if (indices != 0) C.memmove (index, indices, 4);
 	GTK.gtk_tree_path_free (path [0]);
-	return item;
+	return index [0];
 }
 
 /**
@@ -4176,7 +4178,6 @@ void updateCellImageBinding () {
 		// a renderer keeps the image of the last row, so drop it before the other property is bound
 		OS.g_object_set (pixbufRenderer, OS.surface, 0L, 0);
 		OS.g_object_set (pixbufRenderer, OS.pixbuf, 0L, 0);
-		OS.g_object_set (pixbufRenderer, OS.gicon, 0L, 0);
 		addPixbufAttributes (columnHandle, pixbufRenderer, modelIndex, surface);
 	}
 	GTK.gtk_widget_queue_draw (handle);
@@ -4465,9 +4466,10 @@ long gtk3_button_press_event (long widget, long event) {
 	 * When doing a DnD, GTK de-selects all other items except for the widget being dragged from. By disabling the selection function
 	 * in GTK in the case that additional items aren't being added (CTRL_MASK or SHIFT_MASK) and the item being dragged is already
 	 * selected, we can give the DnD handling to MOTION-NOTIFY. Seee Bug 503431
+	 * Drag and drop starts only from the left button, so other buttons keep the normal GTK selection handling.
 	 */
 	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) &&
-			OS.isWayland() && eventType == GDK.GDK_BUTTON_PRESS) {
+			OS.isWayland() && eventType == GDK.GDK_BUTTON_PRESS && eventButton[0] == 1) {
 		// check to see if there is another event coming in that is not a double/triple click, this is to prevent Bug 514531
 		long nextEvent = GDK.gdk_event_peek();
 		if (nextEvent == 0) {
@@ -4741,6 +4743,8 @@ void sendTreeDefaultSelection() {
 
 @Override
 long gtk3_button_release_event (long widget, long event) {
+	// the early returns below skip the cleanup in Control
+	motionDragStart = null;
 	double [] eventX = new double [1];
 	double [] eventY = new double [1];
 	GDK.gdk_event_get_coords(event, eventX, eventY);
@@ -4771,7 +4775,7 @@ long gtk3_button_release_event (long widget, long event) {
 	 * selected, we can give the DnD handling to MOTION-NOTIFY. On release, we can then re-enable the selection method
 	 * and also select the item in the tree by moving the selection logic to release instead. See Bug 503431.
 	 */
-	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) && OS.isWayland()) {
+	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) && OS.isWayland() && eventButton[0] == 1) {
 		long [] path = new long [1];
 		long selection = GTK.gtk_tree_view_get_selection (handle);
 		// free up the selection function on release.
@@ -6725,6 +6729,40 @@ public void setHeaderVisible (boolean show) {
 	this.headerVisible = show;
 }
 
+/* Restores what GTK drops when the model is detached; the CHANGED signal stays blocked so no events are sent */
+void restoreViewState (int [] selection, int focusIndex, int topIndex, double hValue) {
+	long treeSelection = GTK.gtk_tree_view_get_selection (handle);
+	boolean fixColumn = showFirstColumn ();
+	OS.g_signal_handlers_block_matched (treeSelection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+	// an attached model moves the cursor to the last row when the focused row is removed
+	if (focusIndex >= itemCount) focusIndex = itemCount - 1;
+	if (0 <= focusIndex) {
+		long focusIter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+		if (focusIter == 0) error (SWT.ERROR_NO_HANDLES);
+		GTK.gtk_tree_model_iter_nth_child (modelHandle, focusIter, 0, focusIndex);
+		long path = GTK.gtk_tree_model_get_path (modelHandle, focusIter);
+		GTK.gtk_tree_view_set_cursor (handle, path, 0, false);
+		GTK.gtk_tree_path_free (path);
+		OS.g_free (focusIter);
+		// set_cursor selects the focus row only
+		GTK.gtk_tree_selection_unselect_all (treeSelection);
+	}
+	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+	if (iter == 0) error (SWT.ERROR_NO_HANDLES);
+	for (int index : selection) {
+		if (index < itemCount && GTK.gtk_tree_model_iter_nth_child (modelHandle, iter, 0, index)) {
+			GTK.gtk_tree_selection_select_iter (treeSelection, iter);
+		}
+	}
+	OS.g_free (iter);
+	OS.g_signal_handlers_unblock_matched (treeSelection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+	if (fixColumn) hideFirstColumn ();
+	// GTK4 keeps the old scroll value but draws from the top, so a scroll to the same value would not move the view
+	GTK.gtk_adjustment_set_value (GTK.gtk_scrollable_get_vadjustment (handle), 0);
+	if (topIndex >= 0) setTopIndex (Math.min (topIndex, itemCount - 1));
+	GTK.gtk_adjustment_set_value (GTK.gtk_scrolled_window_get_hadjustment (scrolledHandle), hValue);
+}
+
 /**
  * Sets the number of items contained in the receiver.
  *
@@ -6771,35 +6809,58 @@ void setCount (int count) {
     if (!isVirtual) {
         setRedraw(false);
     }
-    if (count < itemCount) {
-        remove(count, itemCount - 1);
-    }
-	if (isVirtual) {
-		if (count > itemCount) {
-			long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
-            if (iter == 0) {
-                error(SWT.ERROR_NO_HANDLES);
-            }
-            for (int i = itemCount; i < count; i++) {
-                GTK.gtk_list_store_append(modelHandle, iter);
-            }
-			OS.g_free (iter);
-			itemCount = count;
+	// Removing many rows from an attached model is far slower than detaching it first, but not while a SetData listener runs inside GTK
+	boolean detachModel = isVirtual && currentItem == null && count > 0 && itemCount - count >= Math.max (100, itemCount / 10);
+	int [] selection = null;
+	int focusIndex = -1, topIndex = -1;
+	double hValue = 0;
+	if (detachModel) {
+		// Dispose listeners of the removed items run while the model is still attached
+		checkSetDataInProcessBeforeRemoval (count, itemCount);
+		for (int i = count; i < itemCount; i++) {
+			TableItem item = _getItem (i, false);
+			if (item != null && !item.isDisposed ()) {
+				item.release (false);
+				// a listener may have disposed the table, which clears items
+				if (isDisposed ()) return;
+			}
 		}
-	} else {
-		if (count > itemCount) {
-			int length = Math.max (4, (count + 3) / 4 * 4);
-			TableItem [] newItems = new TableItem [length];
-			System.arraycopy (items, 0, newItems, 0, itemCount);
-			items = newItems;
-            for (int i = itemCount; i < count; i++) {
-                new TableItem(this, SWT.NONE, i, true);
-            }
+		selection = getSelectionIndices ();
+		focusIndex = getFocusIndex ();
+		topIndex = getTopIndex ();
+		hValue = GTK.gtk_adjustment_get_value (GTK.gtk_scrolled_window_get_hadjustment (scrolledHandle));
+		GTK.gtk_tree_view_set_model (handle, 0);
+	}
+	try {
+		if (count < itemCount) {
+			remove (count, itemCount - 1);
+		}
+		if (isVirtual) {
+			if (count > itemCount) {
+				long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
+				if (iter == 0) {
+					error (SWT.ERROR_NO_HANDLES);
+				}
+				for (int i = itemCount; i < count; i++) {
+					GTK.gtk_list_store_append (modelHandle, iter);
+				}
+				OS.g_free (iter);
+				itemCount = count;
+			}
 		} else {
 			int length = Math.max (4, (count + 3) / 4 * 4);
 			TableItem [] newItems = new TableItem [length];
 			System.arraycopy (items, 0, newItems, 0, itemCount);
 			items = newItems;
+			for (int i = itemCount; i < count; i++) {
+				new TableItem (this, SWT.NONE, i, true);
+			}
+		}
+	} finally {
+		if (detachModel) {
+			GTK.gtk_tree_view_set_model (handle, modelHandle);
+			updateSearchColumn ();
+			restoreViewState (selection, focusIndex, topIndex, hValue);
 		}
 	}
     if (!isVirtual) {

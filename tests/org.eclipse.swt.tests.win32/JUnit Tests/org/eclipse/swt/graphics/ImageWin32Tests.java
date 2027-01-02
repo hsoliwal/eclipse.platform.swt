@@ -14,6 +14,7 @@
 package org.eclipse.swt.graphics;
 
 import static org.eclipse.swt.tests.win32.SwtWin32TestUtil.assertImageDataEqualsIgnoringAlphaInData;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,6 +26,9 @@ import org.eclipse.swt.SWTException;
 import org.eclipse.swt.internal.DPIUtil;
 import org.eclipse.swt.internal.win32.BITMAP;
 import org.eclipse.swt.internal.win32.OS;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import org.eclipse.swt.widgets.Display;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -113,6 +117,42 @@ public class ImageWin32Tests {
 		}
 	}
 
+	@Test
+	public void testDrawingAfterPaintingReachesTheHandleTheGCDrawsInto() {
+		int baseZoom = DPIUtil.getDeviceZoom();
+		int otherZoom = 2 * baseZoom;
+		Color firstColor = display.getSystemColor(SWT.COLOR_RED);
+		Color secondColor = display.getSystemColor(SWT.COLOR_BLUE);
+		Image image = new Image(display, 10, 10);
+		GC gc = new GC(image);
+		Image paintTarget = new Image(display, 10, 10);
+		GC paintTargetGc = new GC(paintTarget);
+		try {
+			fillImageThroughGc(gc, image, firstColor);
+			// creates the handle for the other zoom, on which the GC continues to draw
+			image.getImageData(otherZoom);
+			// paints from the base zoom handle, which must not become the GC's target
+			paintTargetGc.drawImage(image, 0, 0);
+			assertEquals(firstColor.getRGB(), getRGBAtPixel(paintTarget.getImageData(baseZoom), 0, 0),
+					"The paint must transfer what has been drawn so far");
+
+			fillImageThroughGc(gc, image, secondColor);
+
+			assertEquals(secondColor.getRGB(), getRGBAtPixel(image.getImageData(otherZoom), 0, 0),
+					"Drawing after the image has been painted must reach the handle the GC draws into");
+		} finally {
+			paintTargetGc.dispose();
+			paintTarget.dispose();
+			gc.dispose();
+			image.dispose();
+		}
+	}
+
+	private static void fillImageThroughGc(GC gc, Image image, Color fillColor) {
+		gc.setBackground(fillColor);
+		gc.fillRectangle(image.getBounds());
+	}
+
 	private Image createImageOfSizeOne(Color imageColor) {
 		Image imageToDraw = new Image (display, 1, 1);
 		GC imageToDrawGc = new GC(imageToDraw);
@@ -164,6 +204,42 @@ public class ImageWin32Tests {
 			targetCanvas.dispose();
 			gc.dispose();
 		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	public void test_gradientDrawnInXorModeIsPreservedAtAnotherZoom(boolean vertical) {
+		int width = 10;
+		int height = 10;
+		Color white = display.getSystemColor(SWT.COLOR_WHITE);
+		Image image = new Image(display, width, height);
+		GC gc = new GC(image);
+		try {
+			gc.setBackground(white);
+			gc.fillRectangle(0, 0, width, height);
+			gc.setForeground(display.getSystemColor(SWT.COLOR_RED));
+			gc.setBackground(display.getSystemColor(SWT.COLOR_BLUE));
+			gc.setXORMode(true);
+			gc.fillGradientRectangle(0, 0, width, height, vertical);
+
+			ImageData dataAtOtherZoom = image.getImageData(2 * DPIUtil.getDeviceZoom());
+
+			int lastIndexAlongGradient = (vertical ? dataAtOtherZoom.height : dataAtOtherZoom.width) - 1;
+			for (int index = 0; index <= lastIndexAlongGradient; index++) {
+				assertNotEquals(white.getRGB(), getRGBAlongGradient(dataAtOtherZoom, index, vertical),
+						"The gradient must cover the whole rectangle at another zoom");
+			}
+			assertNotEquals(getRGBAlongGradient(dataAtOtherZoom, 0, vertical),
+					getRGBAlongGradient(dataAtOtherZoom, lastIndexAlongGradient, vertical),
+					"The gradient must still progress at another zoom");
+		} finally {
+			gc.dispose();
+			image.dispose();
+		}
+	}
+
+	private RGB getRGBAlongGradient(ImageData imageData, int index, boolean vertical) {
+		return vertical ? getRGBAtPixel(imageData, 0, index) : getRGBAtPixel(imageData, index, 0);
 	}
 
 	@Test
@@ -295,6 +371,110 @@ public class ImageWin32Tests {
 		gc.setForeground(fillColor);
 		gc.fillRectangle(image.getBounds());
 		gc.dispose();
+	}
+
+	@Test
+	public void testRetrieveImageDataAtMultipleNewZoomsWithLiveGC() {
+		Color imageColor = display.getSystemColor(SWT.COLOR_RED);
+		int baseZoom = DPIUtil.getDeviceZoom();
+		Image image = new Image(display, 10, 10);
+		GC gc = new GC(image);
+		try {
+			gc.setBackground(imageColor);
+			gc.fillRectangle(image.getBounds());
+
+			assertEquals(imageColor.getRGB(), getRGBAtPixel(image.getImageData(2 * baseZoom), 0, 0));
+			assertEquals(imageColor.getRGB(), getRGBAtPixel(image.getImageData(3 * baseZoom), 0, 0));
+		} finally {
+			gc.dispose();
+			image.dispose();
+		}
+	}
+
+	@Test
+	public void testDrawingAfterZoomChangeIsAppliedAtFurtherZoom() {
+		Color initialColor = display.getSystemColor(SWT.COLOR_RED);
+		Color laterColor = display.getSystemColor(SWT.COLOR_BLUE);
+		int baseZoom = DPIUtil.getDeviceZoom();
+		Image image = new Image(display, 10, 10);
+		GC gc = new GC(image);
+		try {
+			gc.setBackground(initialColor);
+			gc.fillRectangle(image.getBounds());
+			image.getImageData(2 * baseZoom);
+
+			gc.setBackground(laterColor);
+			gc.fillRectangle(image.getBounds());
+
+			assertEquals(laterColor.getRGB(), getRGBAtPixel(image.getImageData(3 * baseZoom), 0, 0));
+		} finally {
+			gc.dispose();
+			image.dispose();
+		}
+	}
+
+	@Test
+	public void testReplayOfGradientDrawnThroughTheGCItselfAtNewZoom() {
+		int baseZoom = DPIUtil.getDeviceZoom();
+		Image image = new Image(display, 10, 10);
+		GC gc = new GC(image);
+		try {
+			// XOR mode makes the gradient fall back to a sequence of drawImage calls on this GC
+			gc.setXORMode(true);
+			gc.setForeground(display.getSystemColor(SWT.COLOR_RED));
+			gc.setBackground(display.getSystemColor(SWT.COLOR_BLUE));
+			gc.fillGradientRectangle(0, 0, 10, 10, true);
+
+			// The resulting pixels are not asserted: the fallback records its own draws next
+			// to the gradient operation, so the replay paints them twice and they cancel out.
+			assertDoesNotThrow(() -> image.getImageData(2 * baseZoom),
+					"Replaying an operation that draws through the GC must not fail");
+		} finally {
+			gc.dispose();
+			image.dispose();
+		}
+	}
+
+	@Test
+	public void testFailedReplayStillAllowsAFurtherZoomToReplay() {
+		Color imageColor = display.getSystemColor(SWT.COLOR_RED);
+		int baseZoom = DPIUtil.getDeviceZoom();
+		AtomicBoolean failDrawing = new AtomicBoolean();
+		AtomicInteger drawCount = new AtomicInteger();
+		ImageGcDrawer failingDrawer = (drawerGc, width, height) -> {
+			if (failDrawing.get()) {
+				throw new IllegalStateException("drawer fails for this zoom");
+			}
+			drawCount.incrementAndGet();
+			drawerGc.setBackground(display.getSystemColor(SWT.COLOR_BLUE));
+			drawerGc.fillRectangle(0, 0, width, height);
+		};
+		Image drawnImage = new Image(display, failingDrawer, 4, 4);
+		Image image = new Image(display, 10, 10);
+		GC gc = new GC(image);
+		try {
+			gc.setBackground(imageColor);
+			gc.fillRectangle(image.getBounds());
+			// the replay of this operation needs a handle of drawnImage for the new zoom
+			gc.drawImage(drawnImage, 5, 5);
+
+			failDrawing.set(true);
+			assertThrows(IllegalStateException.class, () -> image.getImageData(2 * baseZoom),
+					"The failing drawer must let the replay of the recorded drawImage operation fail");
+			failDrawing.set(false);
+
+			int drawCountBeforeReplay = drawCount.get();
+			ImageData dataAtFurtherZoom = image.getImageData(3 * baseZoom);
+			// only a replay asks the drawn image for a handle at the new zoom; scaling an existing handle does not
+			assertEquals(drawCountBeforeReplay + 1, drawCount.get(),
+					"A zoom after a failed replay must replay the recorded operations again");
+			assertEquals(imageColor.getRGB(), getRGBAtPixel(dataAtFurtherZoom, 0, 0),
+					"A zoom after a failed replay must still show what was drawn into the image");
+		} finally {
+			gc.dispose();
+			image.dispose();
+			drawnImage.dispose();
+		}
 	}
 
 }

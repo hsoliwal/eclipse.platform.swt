@@ -15,6 +15,7 @@
 package org.eclipse.swt.tests.win32;
 
 import org.eclipse.swt.graphics.ImageWin32Tests;
+import org.eclipse.swt.graphics.PatternWin32Tests;
 import org.eclipse.swt.tests.junit.SuiteResourceLeakCheck;
 import org.eclipse.swt.tests.win32.widgets.TestTableTooltip;
 import org.eclipse.swt.tests.win32.widgets.TestTreeColumn;
@@ -22,10 +23,12 @@ import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Composit
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_ControlBorder;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_ControlBorderBevel;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Control_batch;
+import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_DateTime;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Display;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_DrawnRenderThread;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_List_Viewport;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_List_ViewportAcceptance;
+import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Shell;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Table_StockItems;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Table_Viewport;
 import org.eclipse.swt.tests.win32.widgets.Test_org_eclipse_swt_widgets_Table_ViewportArms;
@@ -45,12 +48,15 @@ import org.junit.platform.suite.api.Suite;
 
 @Suite
 @SelectClasses({ ImageWin32Tests.class, //
+		PatternWin32Tests.class, //
 		Test_org_eclipse_swt_dnd_DND.class, //
 		Test_org_eclipse_swt_events_KeyEvent.class, //
 		Test_org_eclipse_swt_widgets_Composite.class, //
 		Test_org_eclipse_swt_widgets_ControlBorder.class, //
 		Test_org_eclipse_swt_widgets_ControlBorderBevel.class, //
+		Test_org_eclipse_swt_widgets_DateTime.class, //
 		Test_org_eclipse_swt_widgets_Display.class, //
+		Test_org_eclipse_swt_widgets_Shell.class, //
 		Test_org_eclipse_swt_widgets_Tree.class, //
 		TestTreeColumn.class, //
 		TestTableTooltip.class, //

@@ -410,6 +410,12 @@ void createHandle () {
 	OS.SendMessage (handle, OS.TB_SETEXTENDEDSTYLE, 0, bits);
 }
 
+@Override
+void updateDarkSystemTheme() {
+	super.updateDarkSystemTheme();
+	applyDarkSystemTheme(currentToolItemToolTip, display.useDarkModeExplorerTheme);
+}
+
 private ToolBarImageLists createImageLists(int width, int height) {
 	return ToolBarImageLists.create(display, style & SWT.RIGHT_TO_LEFT, width, height, getAutoscalingZoom());
 }
@@ -1773,6 +1779,8 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 @Override
 void handleDPIChange(Event event, float scalingFactor) {
 	super.handleDPIChange(event, scalingFactor);
+	// A listener of a child may have disposed this widget while it was adapted
+	if (isDisposed()) return;
 	ToolItem[] toolItems = _getItems();
 	var seperatorWidth = new int[toolItems.length];
 	int itemCount = toolItems.length;

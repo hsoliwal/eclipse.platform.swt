@@ -133,6 +133,7 @@ public class Shell extends Decorations {
 	String toolTitle, balloonTitle;
 	long toolIcon, balloonIcon;
 	long windowProc;
+	TCHAR ownWindowClass;
 	Control lastActive;
 	static /*final*/ long ToolTipProc;
 	static final long DialogProc;
@@ -601,6 +602,22 @@ void createBalloonTipHandle () {
 	OS.SetWindowLongPtr (balloonTipHandle, OS.GWLP_WNDPROC, display.windowProc);
 }
 
+@Override
+void updateDarkSystemTheme() {
+	if ((state & FOREIGN_HANDLE) == 0) {
+		super.updateDarkSystemTheme();
+	}
+	applyDarkSystemTheme(toolTipHandle, display.useDarkModeExplorerTheme);
+	applyDarkSystemTheme(menuItemToolTipHandle, display.useDarkModeExplorerTheme);
+}
+
+void updateTitleColoring() {
+	setTitleColoring(display.useShellTitleColoring);
+	/* DWM does not repaint the caption by itself on all Windows versions */
+	int flags = OS.SWP_NOMOVE | OS.SWP_NOSIZE | OS.SWP_NOZORDER | OS.SWP_NOACTIVATE | OS.SWP_DRAWFRAME;
+	OS.SetWindowPos(handle, 0, 0, 0, 0, 0, flags);
+}
+
 void setTitleColoring(boolean preferred) {
 	int attributeID = 0;
 	if (OsVersion.IS_WIN10_2004) {
@@ -650,7 +667,19 @@ void createHandle () {
 	*/
 //	if ((style & SWT.ON_TOP) != 0) display.lockActiveWindow = true;
 	if (handle == 0 || embedded) {
-		super.createHandle ();
+		// Only a window with a taskbar button needs a class icon of its own
+		if (handle == 0 && parent == null && (widgetExtStyle () & OS.WS_EX_TOOLWINDOW) == 0) {
+			ownWindowClass = display.registerWindowShellClass (sharedWindowClass ());
+		}
+		try {
+			super.createHandle ();
+		} catch (Error | RuntimeException e) {
+			if (ownWindowClass != null) {
+				display.unregisterWindowShellClass (ownWindowClass);
+				ownWindowClass = null;
+			}
+			throw e;
+		}
 	} else {
 		state |= CANVAS;
 		if ((style & (SWT.H_SCROLL | SWT.V_SCROLL)) == 0) {
@@ -799,7 +828,13 @@ void destroyToolTip (ToolTip toolTip) {
 @Override
 void destroyWidget () {
 	fixActiveShell ();
+	Display display = this.display;
 	super.destroyWidget ();
+	// A class can only be unregistered once its window is destroyed
+	if (ownWindowClass != null) {
+		display.unregisterWindowShellClass (ownWindowClass);
+		ownWindowClass = null;
+	}
 }
 
 @Override
@@ -1437,23 +1472,6 @@ public void open () {
         return;
     }
 	/*
-	* Bug in Windows XP.  Despite the fact that an icon has been
-	* set for a window, the task bar displays the wrong icon the
-	* first time the window is made visible with ShowWindow() after
-	* a call to BringToTop(), when a long time elapses between the
-	* ShowWindow() and the time the event queue is read.  The icon
-	* in the window trimming is correct but the one in the task
-	* bar does not get updated.  The fix is to call PeekMessage()
-	* with the flag PM_NOREMOVE and PM_QS_SENDMESSAGE to respond
-	* to a cross thread WM_GETICON.
-	*
-	* NOTE: This allows other cross thread messages to be delivered,
-	* most notably WM_ACTIVATE.
-	*/
-	MSG msg = new MSG ();
-	int flags = OS.PM_NOREMOVE | OS.PM_NOYIELD | OS.PM_QS_SENDMESSAGE;
-	OS.PeekMessage (msg, 0, 0, 0, flags);
-	/*
 	 * When no widget has been given focus, or another push button has focus,
 	 * give focus to the default button. This avoids overriding the default
 	 * button.
@@ -1488,6 +1506,10 @@ public boolean print (GC gc) {
     }
 	// Print only the client area (children) without shell decorations
 	forceResize ();
+	// PrintWindow ignores the transform of the device context, so print the client area in one piece
+	if (isVisible () && OS.GetDeviceCaps (gc.handle, OS.TECHNOLOGY) != OS.DT_RASPRINTER) {
+		return printWindow (gc, OS.PW_CLIENTONLY);
+	}
 	Control [] children = _getChildren ();
 	long gdipGraphics = gc.getGCData().gdipGraphics;
 	for (Control child : children) {
@@ -2202,14 +2224,18 @@ void setParent () {
 @Override
 public void setRegion (Region region) {
 	checkWidget ();
-    if ((style & SWT.NO_TRIM) == 0) {
-        return;
-    }
+	if ((style & SWT.NO_TRIM) == 0) return;
+	/*
+	* Apply the region before resizing the shell to it. Resizing can move the
+	* shell to a monitor with a different zoom, whose processing re-applies the
+	* shell's region. That must be the new region, as the previous one may already
+	* have been disposed by the application.
+	*/
+	super.setRegion (region);
 	if (region != null) {
 		Rectangle bounds = region.getBounds ();
 		setSize (bounds.x + bounds.width, bounds.y + bounds.height);
 	}
-	super.setRegion (region);
 }
 
 void setToolTipText (long hwnd, String text) {
@@ -2531,7 +2557,23 @@ int widgetExtStyle () {
 }
 
 @Override
+void setClassIcons (long hSmallIcon, long hLargeIcon) {
+	if (ownWindowClass == null) return;
+	if (hLargeIcon == 0) {
+		WNDCLASS sharedClass = new WNDCLASS ();
+		OS.GetClassInfo (OS.GetModuleHandle (null), sharedWindowClass (), sharedClass);
+		hLargeIcon = sharedClass.hIcon;
+	}
+	OS.SetClassLongPtr (handle, OS.GCLP_HICONSM, hSmallIcon);
+	OS.SetClassLongPtr (handle, OS.GCLP_HICON, hLargeIcon);
+}
+
+@Override
 TCHAR windowClass () {
+	return ownWindowClass != null ? ownWindowClass : sharedWindowClass ();
+}
+
+TCHAR sharedWindowClass () {
 	if ((style & SWT.TOOL) != 0) {
 		int trim = SWT.TITLE | SWT.CLOSE | SWT.MIN | SWT.MAX | SWT.BORDER | SWT.RESIZE;
         if ((style & trim) == 0) {

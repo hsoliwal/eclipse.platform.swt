@@ -68,7 +68,7 @@ import org.eclipse.swt.internal.gtk4.*;
 public class Text extends Scrollable {
 	long bufferHandle;
 	long imContext;
-	int tabs = 8, lastEventTime = 0;
+	int tabs = 8;
 	long gdkEventKey = 0;
 	int fixStart = -1, fixEnd = -1;
 	boolean doubleClick;
@@ -665,7 +665,7 @@ Point computeSizeInPixels (int wHint, int hHint, boolean changed) {
 			long layout = GTK3.gtk_entry_get_layout(handle);
 			OS.pango_layout_get_pixel_size(layout, w, h);
 		}
-	} else {
+	} else if (wHint == SWT.DEFAULT || hHint == SWT.DEFAULT) {
 		byte [] start =  new byte [ITER_SIZEOF], end  =  new byte [ITER_SIZEOF];
 		GTK.gtk_text_buffer_get_bounds (bufferHandle, start, end);
 		long text = GTK.gtk_text_buffer_get_text (bufferHandle, start, end, true);
@@ -918,9 +918,7 @@ long eventWindow () {
 
 @Override
 boolean filterKey (long event) {
-	int time = GDK.gdk_event_get_time (event);
-	if (time != lastEventTime) {
-		lastEventTime = time;
+	if (imShouldFilter (event)) {
 		if (imContext != 0) {
             if (GTK.GTK4) {
                 return GTK4.gtk_im_context_filter_keypress(imContext, event);
@@ -1144,7 +1142,12 @@ public boolean getDoubleClickEnabled () {
 public char getEchoChar () {
 	checkWidget ();
 	if ((style & SWT.SINGLE) != 0) {
-		if (!GTK.gtk_entry_get_visibility (handle)) {
+		if (GTK.GTK4) {
+			/* The handle of a SWT.SEARCH Text is not a GtkEntry on GTK4 */
+			if (!GTK4.gtk_text_get_visibility (textHandle)) {
+				return GTK4.gtk_text_get_invisible_char (textHandle);
+			}
+		} else if (!GTK.gtk_entry_get_visibility (handle)) {
 			return GTK.gtk_entry_get_invisible_char (handle);
 		}
 	}
@@ -2535,8 +2538,14 @@ public void setDoubleClickEnabled (boolean doubleClick) {
 public void setEchoChar(char echo) {
 	checkWidget();
 	if ((style & SWT.SINGLE) != 0) {
-		GTK.gtk_entry_set_visibility(handle, echo == '\0');
-		GTK.gtk_entry_set_invisible_char(handle, echo);
+		if (GTK.GTK4) {
+			/* The handle of a SWT.SEARCH Text is not a GtkEntry on GTK4 */
+			GTK4.gtk_text_set_visibility(textHandle, echo == '\0');
+			GTK4.gtk_text_set_invisible_char(textHandle, echo);
+		} else {
+			GTK.gtk_entry_set_visibility(handle, echo == '\0');
+			GTK.gtk_entry_set_invisible_char(handle, echo);
+		}
 	}
 }
 

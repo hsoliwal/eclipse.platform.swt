@@ -393,9 +393,14 @@ void checkParent (Widget parent) {
 
 void maybeEnableDarkSystemTheme(long handle) {
 	if (display.useDarkModeExplorerTheme) {
-		OS.AllowDarkModeForWindow(handle, true);
-		OS.SetWindowTheme(handle, Display.EXPLORER, null);
+		applyDarkSystemTheme(handle, true);
 	}
+}
+
+void applyDarkSystemTheme(long handle, boolean dark) {
+	if (handle == 0) return;
+	OS.AllowDarkModeForWindow(handle, dark);
+	OS.SetWindowTheme(handle, dark ? Display.EXPLORER : null, null);
 }
 
 /**
@@ -2317,6 +2322,26 @@ LRESULT wmLButtonDblClk (long hwnd, long wParam, long lParam) {
 	return result;
 }
 
+/* Sends MouseDown and paints before drag detection, returns whether a widget already got the release */
+private boolean sendEarlyMouseDown (long hwnd, int count, long lParam) {
+	/* Disposing this widget clears the field */
+	Display display = this.display;
+	/* The listener runs with the capture it has without drag detection */
+	if (OS.GetCapture () != hwnd) OS.SetCapture (hwnd);
+	display.captureChanged = false;
+	Widget outerTarget = display.lButtonUpTarget;
+	display.lButtonUpTarget = this;
+	try {
+		sendMouseEvent (SWT.MouseDown, 1, count, 0, false, hwnd, lParam);
+		display.runDeferredEvents ();
+		/* The whole shell, since the listener may change more than this control, as a tab switch does */
+		if (!isDisposed () && this instanceof Control control) control.getShell ().update (true);
+		return display.lButtonUpTarget != this;
+	} finally {
+		display.lButtonUpTarget = outerTarget;
+	}
+}
+
 LRESULT wmLButtonDown (long hwnd, long wParam, long lParam) {
 	Display display = this.display;
 	LRESULT result = null;
@@ -2332,27 +2357,23 @@ LRESULT wmLButtonDown (long hwnd, long wParam, long lParam) {
 		*/
 		if ((state & CANVAS) != 0 && (hooks (SWT.MouseDown) || filters (SWT.MouseDown))) {
 			mouseDownSent = true;
-			/* The listener runs with the capture it has without drag detection */
-			if (OS.GetCapture () != hwnd) OS.SetCapture (hwnd);
-			display.captureChanged = false;
-			Widget outerTarget = display.lButtonUpTarget;
-			display.lButtonUpTarget = this;
-			try {
-				sendMouseEvent (SWT.MouseDown, 1, count, 0, false, hwnd, lParam);
-				display.runDeferredEvents ();
-				if (!isDisposed () && this instanceof Control control) control.getShell ().update (true);
-				releaseDelivered = display.lButtonUpTarget != this;
-			} finally {
-				display.lButtonUpTarget = outerTarget;
-			}
+			POINT pressPoint = new POINT ();
+			pressPoint.x = x;
+			pressPoint.y = y;
+			OS.ClientToScreen (hwnd, pressPoint);
+			releaseDelivered = sendEarlyMouseDown (hwnd, count, lParam);
 			if (isDisposed ()) return LRESULT.ZERO;
+			/* Keep the drag rectangle where the press was if the listener moved the control */
+			OS.ScreenToClient (hwnd, pressPoint);
+			x = pressPoint.x;
+			y = pressPoint.y;
 			/* DragDetect() would take back and release a capture the listener gave away */
 			captureChanged = OS.GetCapture () != hwnd;
 		}
 		/* A MouseDown listener's nested event loop may already have consumed the release */
 		released = mouseDownSent && OS.GetKeyState (OS.VK_LBUTTON) >= 0;
-		/* The listener may also have switched the drag detection off */
-		if (!released && !captureChanged && (state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect)) {
+		/* The listener may also have switched the drag detection off, and a delivered release ends this press */
+		if (!released && !releaseDelivered && !captureChanged && (state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect)) {
 			detect = new boolean [1];
 			consume = new boolean [1];
 			dragging = dragDetect (hwnd, x, y, true, detect, consume);
@@ -2366,12 +2387,6 @@ LRESULT wmLButtonDown (long hwnd, long wParam, long lParam) {
 		* to cancel the drag.  The fix is to query the state
 		* of the mouse and capture the mouse accordingly.
 		*/
-		detect = new boolean [1];
-		consume = new boolean [1];
-		dragging = dragDetect (hwnd, x, y, true, detect, consume);
-        if (isDisposed()) {
-            return LRESULT.ZERO;
-        }
 		mouseDown = OS.GetKeyState (OS.VK_LBUTTON) < 0;
 	}
 	/* Keep a capture change made by a MouseDown listener */
@@ -2417,8 +2432,11 @@ LRESULT wmLButtonDown (long hwnd, long wParam, long lParam) {
 				OS.SendMessage (hwnd, OS.WM_LBUTTONUP, wParam, lParam);
 			}
 		} else if (released && !releaseDelivered && !isDisposed ()) {
-			/* The release reached no widget, as in the modal loop of a menu, so send the missing MouseUp */
-			OS.SendMessage (hwnd, OS.WM_LBUTTONUP, wParam & ~OS.MK_LBUTTON, lParam);
+			/* The release reached no widget, as in the modal loop of a menu, so send the missing MouseUp where it happened */
+			POINT pt = new POINT ();
+			OS.GetCursorPos (pt);
+			OS.ScreenToClient (hwnd, pt);
+			OS.SendMessage (hwnd, OS.WM_LBUTTONUP, wParam & ~OS.MK_LBUTTON, OS.MAKELPARAM (pt.x, pt.y));
 		}
 	}
 	return result;

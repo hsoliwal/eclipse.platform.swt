@@ -13,26 +13,22 @@
  *******************************************************************************/
 package org.eclipse.swt.widgets;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import org.eclipse.swt.SWT;
-import org.eclipse.swt.graphics.Color;
-import org.eclipse.swt.graphics.GC;
-import org.eclipse.swt.graphics.Image;
-import org.eclipse.swt.graphics.ImageData;
-import org.eclipse.swt.graphics.RGB;
-import org.eclipse.swt.graphics.Rectangle;
-import org.eclipse.swt.internal.PlatformSpecificExecutionExtension;
-import org.eclipse.swt.internal.win32.OS;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
+import org.eclipse.swt.*;
+import org.eclipse.swt.graphics.*;
+import org.eclipse.swt.internal.*;
+import org.eclipse.swt.internal.win32.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.extension.*;
 
-/** Pins how a Table paints an unfocused selection in the dark theme. */
+/**
+ * Pins Win32-specific behavior of a {@link Table}: how it paints an unfocused
+ * selection in the dark theme, where it places its rows, how it handles zoom
+ * changes, when it suppresses drawing natively and when it selects its sort column
+ * natively.
+ */
 @ExtendWith(PlatformSpecificExecutionExtension.class)
 class TableWin32Tests {
 
@@ -133,10 +129,154 @@ class TableWin32Tests {
 		assertTrue(y >= table.getHeaderHeight(), "First row at y=" + y + " is behind the header of height " + table.getHeaderHeight());
 	}
 
+	@Test
+	@ExtendWith(WithMonitorSpecificScalingExtension.class)
+	public void test_zoomChangeOfCheckTableKeepsImageListSharedWithOtherControls() {
+		Image image = new Image(display, 16, 16);
+		Shell otherShell = new Shell(display);
+		try {
+			Tree tree = new Tree(otherShell, SWT.NONE);
+			new TreeItem(tree, SWT.NONE).setImage(image);
+			table = new Table(shell, SWT.CHECK);
+			new TableItem(table, SWT.NONE).setImage(image);
+			assertSame(tree.imageList, table.imageList, "the controls share one image list");
+			long hTreeImageList = OS.SendMessage(tree.handle, OS.TVM_GETIMAGELIST, OS.TVSIL_NORMAL, 0);
+
+			DPITestUtil.changeDPIZoom(shell, shell.nativeZoom == 200 ? 100 : 200);
+
+			assertEquals(1, OS.ImageList_GetImageCount(hTreeImageList), "image list shown by the tree");
+			assertEquals(0, tree.imageList.indexOf(image), "index of the tree's image");
+		} finally {
+			otherShell.dispose();
+			image.dispose();
+		}
+	}
+
+	@Test
+	public void test_suppressDrawingOfOrdinaryTable() {
+		openTable(SWT.NONE, 1);
+		table.setHeaderVisible(true);
+		processEvents();
+		assertNotEquals(0, OS.GetWindowLong(table.hwndHeader, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Drawing of the header is already suppressed before the test starts");
+
+		table.setRedraw(false);
+
+		assertEquals(0, OS.GetWindowLong(table.handle, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Drawing of the table has not been suppressed natively");
+		assertEquals(0, OS.GetWindowLong(table.hwndHeader, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Drawing of the header has not been suppressed natively");
+
+		table.setRedraw(true);
+
+		assertNotEquals(0, OS.GetWindowLong(table.handle, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Drawing of the table is still suppressed after it has been turned on again");
+		assertNotEquals(0, OS.GetWindowLong(table.hwndHeader, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Drawing of the header is still suppressed after it has been turned on again");
+	}
+
+	@Test
+	public void test_suppressDrawingUntilTheOutermostRequestIsBalanced() {
+		openTable(SWT.NONE, 1);
+
+		table.setRedraw(false);
+		table.setRedraw(false);
+		table.setRedraw(true);
+
+		assertEquals(0, OS.GetWindowLong(table.handle, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Drawing has been turned on although the redraw requests are not balanced yet");
+
+		table.setRedraw(true);
+
+		assertNotEquals(0, OS.GetWindowLong(table.handle, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Drawing is still suppressed after the redraw requests have been balanced");
+	}
+
+	@Test
+	public void test_keepHiddenTableHiddenWhileDrawingIsSuppressed() {
+		openTable(SWT.NONE, 1);
+		table.setVisible(false);
+		processEvents();
+
+		table.setRedraw(false);
+		table.setRedraw(true);
+
+		assertEquals(0, OS.GetWindowLong(table.handle, OS.GWL_STYLE) & OS.WS_VISIBLE,
+				"Table has been made visible by turning drawing off and on again");
+		assertFalse(table.isVisible(), "Table is reported as visible although it is hidden");
+	}
+
+	@Test
+	public void test_customDrawSortColumnSetWithRedrawOffSelectsNoNativeColumn() {
+		openSortableTable(true);
+		table.setRedraw(false);
+		// redraw off swaps CLR_NONE for an opaque background
+		assertNotEquals(OS.CLR_NONE, (int) OS.SendMessage(table.handle, OS.LVM_GETBKCOLOR, 0, 0));
+		table.setSortColumn(table.getColumn(2));
+		table.setSortDirection(SWT.UP);
+		table.setRedraw(true);
+		assertEquals(-1, selectedColumn());
+	}
+
+	@Test
+	public void test_customDrawSortColumnSetWithRedrawOnSelectsNoNativeColumn() {
+		openSortableTable(true);
+		table.setSortColumn(table.getColumn(1));
+		table.setSortDirection(SWT.UP);
+		assertEquals(-1, selectedColumn());
+	}
+
+	@Test
+	public void test_opaqueSortColumnSetWithRedrawOffSelectsNativeColumn() {
+		openSortableTable(false);
+		table.setRedraw(false);
+		table.setSortColumn(table.getColumn(2));
+		table.setSortDirection(SWT.UP);
+		table.setRedraw(true);
+		assertEquals(2, selectedColumn());
+	}
+
+	@Test
+	public void test_backgroundImageRestoresTransparencyAfterRedraw() {
+		openSortableTable(false);
+		Image image = new Image(display, 10, 10);
+		try {
+			table.setBackgroundImage(image);
+			table.setRedraw(false);
+			table.setRedraw(true);
+			assertEquals(OS.CLR_NONE, (int) OS.SendMessage(table.handle, OS.LVM_GETBKCOLOR, 0, 0));
+		} finally {
+			table.setBackgroundImage(null);
+			image.dispose();
+		}
+	}
+
 	private void processEvents() {
 		while (display.readAndDispatch()) {
 			// process all pending events
 		}
+	}
+
+	private void openSortableTable(boolean customDraw) {
+		table = new Table(shell, SWT.FULL_SELECTION);
+		table.setBounds(0, 30, 3 * COLUMN_WIDTH, 150);
+		table.setHeaderVisible(true);
+		if (customDraw) {
+			table.addListener(SWT.EraseItem, ignored -> {});
+		}
+		for (int i = 0; i < 3; i++) {
+			new TableColumn(table, SWT.NONE).setWidth(COLUMN_WIDTH);
+		}
+		for (int i = 0; i < 3; i++) {
+			new TableItem(table, SWT.NONE).setText("item " + i);
+		}
+		shell.setSize(4 * COLUMN_WIDTH, 250);
+		shell.open();
+		processEvents();
+	}
+
+	private int selectedColumn() {
+		return (int) OS.SendMessage(table.handle, OS.LVM_GETSELECTEDCOLUMN, 0, 0);
 	}
 
 	private void openTable(int style) {

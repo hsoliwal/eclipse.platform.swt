@@ -853,9 +853,17 @@ void releaseWidget() {
 	super.releaseWidget();
 
 	if (GTK.GTK4) {
-        if (boxHandle != 0) {
-            GTK.gtk_widget_unparent(boxHandle);
-        }
+		if (boxHandle != 0) GTK.gtk_widget_unparent(boxHandle);
+		/*
+		* GtkWindow holds no reference on its default widget and only clears it
+		* after the next frame when the widget is unparented. Clear it now, as
+		* destroyWidget() frees the button and the window would keep a dangling
+		* pointer until then.
+		*/
+		long root = GTK4.gtk_widget_get_root(handle);
+		if (root != 0 && GTK.gtk_window_get_default_widget(root) == handle) {
+			GTK4.gtk_window_set_default_widget(root, 0);
+		}
 	}
 
     // Release reference to hidden GtkCheckButton that allows for SWT.RADIO behavior
@@ -1043,8 +1051,9 @@ void setBackgroundGdkRGBA (long context, long handle, GdkRGBA rgba) {
 	background = rgba;
 	// The universal selector would also replace the theme's checked indicator image
 	String selector = "*";
-	if (toggleButtonTheming && (style & SWT.CHECK) != 0) selector = "checkbutton";
-	if (toggleButtonTheming && (style & SWT.RADIO) != 0) selector = "radiobutton";
+	if (toggleButtonTheming && (style & (SWT.CHECK | SWT.RADIO)) != 0) {
+		selector = display.gtk_widget_class_get_css_name(handle);
+	}
 	// Form background CSS string
 	String css = selector + " {background : ";
 	String color = display.gtk_rgba_to_css_string (rgba);

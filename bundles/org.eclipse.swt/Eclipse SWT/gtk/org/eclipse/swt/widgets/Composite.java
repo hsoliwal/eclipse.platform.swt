@@ -619,16 +619,19 @@ void snapshotBackground (long handle, long snapshot) {
 	 *
 	 * SWTFixed widget has no CSS background rule, thus append a color node
 	 * for a background color, or obtain a Cairo context from the snapshot
-	 * and delegate to drawBackground() for a background image.
-	 *
-	 * Skip when an explicit background color has been set (state & BACKGROUND):
-	 * GTK4 renders the CSS provider background automatically before calling
-	 * the snapshot vfunc.
+	 * and delegate to drawBackground() for a background image. An explicit
+	 * background color of a CANVAS control is drawn here too, it is not
+	 * loaded as CSS (see Control#setBackgroundGdkRGBA). It is drawn once, on
+	 * the handle, and not at all when it is fully transparent.
 	 */
 	Control control = findBackgroundControl ();
-	boolean draw = control != null && control.backgroundImage != null;
-	if (!draw && (state & CANVAS) != 0) {
-		draw = (state & BACKGROUND) == 0;
+	boolean draw;
+	if (control != null && control.backgroundImage != null) {
+		draw = true;
+	} else if ((state & BACKGROUND) != 0) {
+		draw = (state & CANVAS) != 0 && handle == this.handle && backgroundAlpha > 0;
+	} else {
+		draw = (state & CANVAS) != 0;
 	}
     if (!draw) {
         return;
@@ -655,6 +658,10 @@ void snapshotBackground (long handle, long snapshot) {
 			GTK4.gtk_snapshot_append_color(snapshot, control.getBackgroundGdkRGBA(), rect);
 		}
 	} else {
+		// Transparent pixels of the image show the explicit color, as with CSS
+		if (control.canvasBackground != null && handle == this.handle) {
+			GTK4.gtk_snapshot_append_color(snapshot, control.canvasBackground, rect);
+		}
 		long cairo = GTK4.gtk_snapshot_append_cairo(snapshot, rect);
 		if (cairo != 0) {
 			drawBackground(control, 0, cairo, 0, 0, width, height);
@@ -1737,7 +1744,7 @@ void moveChildren(int oldWidth) {
 	for (Control child : _getChildren ()) {
 		long topHandle = child.topHandle ();
 		GtkAllocation allocation = new GtkAllocation();
-		GTK.gtk_widget_get_allocation (topHandle, allocation);
+		child.getTopHandleAllocation (allocation);
 		int x = allocation.x;
 		int y = allocation.y;
 		int controlWidth = (child.state & ZERO_WIDTH) != 0 ? 0 : allocation.width;
@@ -1761,7 +1768,22 @@ void moveChildren(int oldWidth) {
 		gtk_widget_get_preferred_size (topHandle, requisition);
 		allocation.x = x;
 		allocation.y = y;
-		gtk_widget_size_allocate(topHandle, allocation, -1);
+		if (!GTK.GTK4 && !GTK.gtk_widget_get_visible (topHandle)) {
+			/*
+			* A hidden widget keeps its old allocation, which the next setBounds
+			* compares against. Show it while allocating, like setBounds does.
+			*/
+			Control focusControl = display.getFocusControl ();
+			gtk_widget_show (topHandle);
+			gtk_widget_get_preferred_size (topHandle, requisition);
+			gtk_widget_size_allocate (topHandle, allocation, -1);
+			gtk_widget_hide (topHandle);
+			if (focusControl != null && display.getFocusControl () != focusControl) {
+				focusControl.setFocus ();
+			}
+		} else {
+			gtk_widget_size_allocate(topHandle, allocation, -1);
+		}
 		Control control = child.findBackgroundControl ();
 		if (control != null && control.backgroundImage != null) {
             if (child.isVisible()) {

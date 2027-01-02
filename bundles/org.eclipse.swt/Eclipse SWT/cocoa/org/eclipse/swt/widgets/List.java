@@ -309,8 +309,7 @@ public Point computeSize (int wHint, int hHint, boolean changed) {
     }
 	int height = 0;
 	if (hHint == SWT.DEFAULT) {
-		int itemHeight = getItemHeight () + CELL_GAP;
-		height = itemCount * itemHeight;
+		height = itemCount * getItemHeight ();
 	} else {
 		height = hHint;
 	}
@@ -616,7 +615,7 @@ int [] m3ResidentRange () {
  */
 public int getItemHeight () {
 	checkWidget ();
-	return (int)((NSTableView)view).rowHeight();
+	return (int)((NSTableView)view).rowHeight() + CELL_GAP;
 }
 
 /**

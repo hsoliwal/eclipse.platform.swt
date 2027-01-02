@@ -16,7 +16,6 @@
 package org.eclipse.swt.widgets;
 
 
-import java.io.*;
 import java.lang.reflect.*;
 import java.net.*;
 import java.util.*;
@@ -153,7 +152,13 @@ public class Display extends Device implements Executor {
 	long changeValueProc;
 	long snapshotDrawProc, keyPressReleaseProc, focusProc, windowActiveProc, enterMotionProc, leaveProc,
 		 scrollProc, resizeProc, layoutProc, activateProc, gesturePressReleaseProc, gestureCancelProc, rejectSelectionProc;
-	long menuItemsChangedProc;
+	long menuItemsChangedProc, redrawTickProc;
+	/**
+	 * GTK4 only: nesting depth of {@link #snapshotDrawProc(long, long)}. While it is
+	 * positive GTK is drawing, and a gtk_widget_queue_draw() of a widget being drawn
+	 * is lost (see Control#setBackgroundGdkRGBA(long, GdkRGBA)).
+	 */
+	int snapshotDepth;
 	/** GTK4 only: System.nanoTime() of the last key event, see Menu#syncRowSelection. */
 	long lastKeyEventTime;
 	/**
@@ -174,7 +179,7 @@ public class Display extends Device implements Executor {
 	Callback snapshotDraw, keyPressReleaseCallback, focusCallback, windowActiveCallback, enterMotionCallback, computeSizeCallback,
 			 scrollCallback, leaveCallback, resizeCallback, layoutCallback, activateCallback, gesturePressReleaseCallback,
 			 gestureCancelCallback, rejectSelectionCallback;
-	Callback menuItemsChangedCallback;
+	Callback menuItemsChangedCallback, redrawTickCallback;
 	Callback notifyCallback;
 	EventTable eventTable, filterTable;
 	static String APP_NAME = "SWT"; //$NON-NLS-1$
@@ -382,6 +387,9 @@ public class Display extends Device implements Executor {
 	/** True if the current theme is dark. This includes the theme set in GTK_THEME. */
 	static boolean themeDark;
 
+	/** GDK accepts its lock functions only once per process. */
+	static boolean lockFunctionsSet;
+
 	private final static Pattern colorPattern = Pattern.compile("[^-]color: (rgba?\\((?:\\d+(?:,\\s?)?){3,4}\\))");
 
 	/* Popup Menus */
@@ -395,6 +403,8 @@ public class Display extends Device implements Executor {
 
 	/* Timestamp of the Last Received Events */
 	int lastEventTime, lastUserEventTime;
+	/* The key event that the input method of a text control filtered during the current dispatch, GTK3 only */
+	long imFilteredKeyEvent;
 
 	/* Pango layout constructor */
 	long pangoLayoutNewProc;
@@ -582,7 +592,6 @@ public class Display extends Device implements Executor {
 	static final int TRIM_TITLE_BORDER = 3;
 	static final int TRIM_TITLE_RESIZE = 4;
 	static final int TRIM_TITLE = 5;
-	static final boolean IGNORE_TRIM_PREFS = Boolean.getBoolean ("org.eclipse.swt.internal.gtk.ignoreTrimPrefs"); //$NON-NLS-1$
 	int [] trimWidths = new int [6];
 	int [] trimHeights = new int [6];
 	{
@@ -592,30 +601,10 @@ public class Display extends Device implements Executor {
 		trimWidths [TRIM_TITLE_BORDER] = 5; trimHeights [TRIM_TITLE_BORDER] = 28;
 		trimWidths [TRIM_TITLE_RESIZE] = 6; trimHeights [TRIM_TITLE_RESIZE] = 29;
 		trimWidths [TRIM_TITLE] = 0; trimHeights [TRIM_TITLE] = 23;
-
-		String path = System.getProperty ("user.home"); //$NON-NLS-1$
-		if (path != null && !IGNORE_TRIM_PREFS) {
-			File file = new File (path, ".swt/trims.prefs");
-			if (file.exists () && file.isFile ()) {
-				Properties props = new Properties ();
-				try (FileInputStream fis = new FileInputStream (file)) {
-					props.load (fis);
-					String trimWidthsString = props.getProperty ("trimWidths");
-					String trimHeightsString = props.getProperty ("trimHeights");
-					if (trimWidthsString != null && trimHeightsString != null) {
-						StringTokenizer tok = new StringTokenizer (trimWidthsString);
-						for (int i = 0; i < trimWidths.length && tok.hasMoreTokens (); i++) {
-							trimWidths [i] = Integer.parseInt (tok.nextToken ());
-						}
-						tok = new StringTokenizer (trimHeightsString);
-						for (int i = 0; i < trimHeights.length && tok.hasMoreTokens (); i++) {
-							trimHeights [i] = Integer.parseInt (tok.nextToken ());
-						}
-					}
-				} catch (IOException | NumberFormatException e) {
-					// use default values
-				}
-			}
+		// runs after createDisplay(); client-side decorations on Wayland are inside the window
+		if (OS.isWayland ()) {
+			Arrays.fill (trimWidths, 0);
+			Arrays.fill (trimHeights, 0);
 		}
 	}
 
@@ -1361,7 +1350,10 @@ void createDisplay (DeviceData data) {
 		 * To allow them to be created on the main thread, GDK lock has to be reentrant.
 		 * This call replaces the standard GDK lock (GMutex) with GRecMutex.
 		 */
-		OS.swt_set_lock_functions ();
+		if (!lockFunctionsSet) {
+			OS.swt_set_lock_functions ();
+			lockFunctionsSet = true;
+		}
 		GDK.gdk_threads_init ();
 		GDK.gdk_threads_enter ();
 	}
@@ -1596,25 +1588,38 @@ long settingsChangedProc (long settings, long key, long user_data) {
 Image createImage (String name) {
 	byte[] buffer = Converter.wcsToMbcs(name, true);
 
-	long pixbuf;
 	if (GTK.GTK4) {
-		long iconTheme = GTK4.gtk_icon_theme_get_for_display(GDK.gdk_display_get_default());
-		long paintable = GTK4.gtk_icon_theme_lookup_icon(iconTheme, buffer, 0, 48, 1, GTK.GTK_TEXT_DIR_LTR, GTK.GTK_ICON_LOOKUP_FORCE_REGULAR);
-		long file = GTK4.gtk_icon_paintable_get_file(paintable);
-		long texture = GDK.gdk_texture_new_from_file(file, 0);
-		pixbuf = GDK.gdk_pixbuf_get_from_texture(texture);
+		/*
+		 * GTK4 scales icons when drawing them, so draw the icon at the size
+		 * needed instead of loading its file, which can be of any size.
+		 */
+		ImageGcDrawer drawer = new ImageGcDrawer() {
+			@Override
+			public void drawOn(GC gc, int width, int height) {
+				long iconTheme = GTK4.gtk_icon_theme_get_for_display(GDK.gdk_display_get_default());
+				long paintable = GTK4.gtk_icon_theme_lookup_icon(iconTheme, buffer, 0, width, 1, GTK.GTK_TEXT_DIR_LTR, GTK4.GTK4_ICON_LOOKUP_NONE);
+				long snapshot = GTK4.gtk_snapshot_new();
+				// Without colors GTK draws a symbolic icon in light gray
+				GTK4.gtk_symbolic_paintable_snapshot_symbolic(paintable, snapshot, width, height, COLOR_WIDGET_FOREGROUND_RGBA, 1);
+				long node = GTK4.gtk_snapshot_free_to_node(snapshot);
+				if (node != 0) {
+					GTK4.gsk_render_node_draw(node, gc.handle);
+					GTK4.gsk_render_node_unref(node);
+				}
+				OS.g_object_unref(paintable);
+			}
 
-		OS.g_object_unref(texture);
-		OS.g_object_unref(file);
-		OS.g_object_unref(paintable);
-	} else {
-		long iconTheme = GTK3.gtk_icon_theme_get_default();
-		pixbuf = GTK3.gtk_icon_theme_load_icon(iconTheme, buffer, 48, GTK.GTK_ICON_LOOKUP_FORCE_SIZE|GTK.GTK_ICON_LOOKUP_FORCE_REGULAR, 0);
+			@Override
+			public int getGcStyle() {
+				return SWT.TRANSPARENT;
+			}
+		};
+		return new Image(this, drawer, 48, 48);
 	}
 
-    if (pixbuf == 0) {
-        return null;
-    }
+	long iconTheme = GTK3.gtk_icon_theme_get_default();
+	long pixbuf = GTK3.gtk_icon_theme_load_icon(iconTheme, buffer, 48, GTK3.GTK3_ICON_LOOKUP_FORCE_SIZE|GTK3.GTK3_ICON_LOOKUP_FORCE_REGULAR, 0);
+	if (pixbuf == 0) return null;
 	int width = GDK.gdk_pixbuf_get_width (pixbuf);
 	int height = GDK.gdk_pixbuf_get_height (pixbuf);
 	int stride = GDK.gdk_pixbuf_get_rowstride (pixbuf);
@@ -1758,6 +1763,24 @@ void error (int code) {
 	SWT.error (code);
 }
 
+/**
+ * Returns whether the input method of a Text, Combo or Spinner should filter
+ * the key event, which it must do exactly once per event.
+ * <p>
+ * On GTK3 an event can reach <code>filterKey</code> twice in one dispatch, for
+ * example when the Shell forwards the menu bar accelerator to the focus control.
+ * A time stamp cannot tell such a second delivery from a new event: the key
+ * repeats that GDK generates on Wayland keep the time of the first press, and
+ * the keys sent by <code>post</code> all carry GDK_CURRENT_TIME. Skipping the
+ * input method for those made GTK commit them, so KeyDown was sent twice.
+ * </p>
+ */
+boolean imShouldFilterKey (long event) {
+	if (event == imFilteredKeyEvent) return false;
+	imFilteredKeyEvent = event;
+	return true;
+}
+
 // Used on GTK 3 only
 long eventProc (long event, long data) {
 	/*
@@ -1799,12 +1822,11 @@ long eventProc (long event, long data) {
 	if (tracker != null) {
 		dispatch = tracker.processEvent (event);
 	}
-    if (dispatch) {
-        GTK3.gtk_main_do_event(event);
-    }
-    if (dispatchEvents == null) {
-        putGdkEvents();
-    }
+	long outerIMFilteredKeyEvent = imFilteredKeyEvent;
+	imFilteredKeyEvent = 0;
+	if (dispatch) GTK3.gtk_main_do_event (event);
+	imFilteredKeyEvent = outerIMFilteredKeyEvent;
+	if (dispatchEvents == null) putGdkEvents ();
 	return 0;
 }
 
@@ -1901,6 +1923,15 @@ static long rendererClassInitProc (long g_class, long class_data) {
 
 void snapshotDrawProc(long handle, long snapshot) {
 	Display display = getCurrent ();
+	display.snapshotDepth++;
+	try {
+		snapshotWidget(display, handle, snapshot);
+	} finally {
+		display.snapshotDepth--;
+	}
+}
+
+private static void snapshotWidget(Display display, long handle, long snapshot) {
 	Widget widget = display.getWidget (handle);
 	boolean masked = widget != null && widget.snapshotPushMask(handle, snapshot);
 	// Draw background before children so it appears behind them
@@ -2815,13 +2846,17 @@ public Control getFocusControl () {
 	if (focusControl != null && !focusControl.isDisposed ()) {
 		return focusControl;
 	}
-    if (activeShell == null) {
-        return null;
-    }
-	long handle = GTK.gtk_window_get_focus (activeShell.focusWindowHandle ());
-    if (handle == 0) {
-        return null;
-    }
+	if (activeShell == null) return null;
+	return _getFocusControl (activeShell);
+}
+
+/**
+ * Returns the control that has the keyboard focus within the window of the
+ * given shell, whether that window is active or not.
+ */
+Control _getFocusControl (Shell shell) {
+	long handle = GTK.gtk_window_get_focus (shell.focusWindowHandle ());
+	if (handle == 0) return null;
 	do {
 		Widget widget = getWidget (handle);
 		if (widget != null && widget instanceof Control) {
@@ -3940,6 +3975,8 @@ void initializeCallbacks () {
 	windowProc2 = windowCallback2.getAddress ();
 
 	if (GTK.GTK4) {
+		OS.swt_tree_view_snap_rows();
+
 		snapshotDraw = new Callback(this, "snapshotDrawProc", void.class, new Type[] {long.class, long.class}); //$NON-NLS-1$
 		snapshotDrawProc = snapshotDraw.getAddress();
 
@@ -3986,6 +4023,9 @@ void initializeCallbacks () {
 		menuItemsChangedCallback = new Callback(this, "menuItemsChangedProc", void.class, new Type[] {
 				long.class, int.class, int.class, int.class, long.class}); //$NON-NLS-1$
 		menuItemsChangedProc = menuItemsChangedCallback.getAddress();
+
+		redrawTickCallback = new Callback(this, "redrawTickProc", boolean.class, new Type[] {long.class, long.class, long.class}); //$NON-NLS-1$
+		redrawTickProc = redrawTickCallback.getAddress();
 
 		computeSizeCallback = new Callback(this, "computeSizeProc", void.class, new Type[] {long.class, long.class, long.class}); //$NON-NLS-1$
 		computeSizeProc = computeSizeCallback.getAddress();
@@ -4588,6 +4628,20 @@ long mouseHoverProc (long handle) {
 	return widget.hoverProc (handle);
 }
 
+/** Returns whether a GtkWindow is an SWT shell or a native dialog, such as a MessageBox, transient for one. */
+boolean isOwnedBySwt(long gtkWindow) {
+	if (gtkWindow == 0) return false;
+	// Reads the qdata directly, since getWidget's cache is not safe off the UI thread
+	if (OS.g_object_get_qdata(gtkWindow, SWT_OBJECT_INDEX) != 0) return true;
+	if (!GTK.GTK_IS_WINDOW(gtkWindow)) return false;
+	long [] parent = new long [1];
+	OS.g_object_get(gtkWindow, OS.transient_for, parent, 0);
+	if (parent [0] == 0) return false;
+	boolean owned = OS.g_object_get_qdata(parent [0], SWT_OBJECT_INDEX) != 0;
+	OS.g_object_unref(parent [0]);
+	return owned;
+}
+
 long findFocusedWindow() {
 	long gdkWindow = 0;
 	long window_list = GDK.gdk_window_get_children(GDK.gdk_get_default_root_window());
@@ -4596,7 +4650,10 @@ long findFocusedWindow() {
 		while (windows != 0) {
 			long curr_window = OS.g_list_data(windows);
 			int state = GDK.gdk_window_get_state(curr_window);
-			if ((state & GDK.GDK_WINDOW_STATE_FOCUSED) != 0 && (state & GDK.GDK_WINDOW_STATE_WITHDRAWN) == 0) {
+			long [] userData = new long [1];
+			GDK.gdk_window_get_user_data(curr_window, userData);
+			// GTK's own windows, such as the drag and drop IPC window, can keep a stale focused state
+			if (isOwnedBySwt(userData [0]) && (state & GDK.GDK_WINDOW_STATE_FOCUSED) != 0 && (state & GDK.GDK_WINDOW_STATE_WITHDRAWN) == 0) {
 				gdkWindow = curr_window;
 				OS.g_object_ref(gdkWindow);
 				break;
@@ -4825,6 +4882,11 @@ public boolean post (Event event) {
 				newButtonEvent.state = mask[0];
 				newButtonEvent.button = event.button;
 				newButtonEvent.device = gdkPointerDevice;
+				// Controls compute the event position from the root coordinates
+				int[] originX = new int[1], originY = new int[1];
+				GDK.gdk_window_get_origin(gdkWindow, originX, originY);
+				newButtonEvent.x_root = originX[0] + x[0];
+				newButtonEvent.y_root = originY[0] + y[0];
 
 				GTK3.memmove(eventPtr, newButtonEvent, GdkEventButton.sizeof);
 				GDK.gdk_event_set_device(eventPtr, gdkPointerDevice);
@@ -5099,6 +5161,10 @@ void releaseDisplay () {
 		menuItemsChangedCallback = null;
 		menuItemsChangedProc = 0;
 
+		redrawTickCallback.dispose();
+		redrawTickCallback = null;
+		redrawTickProc = 0;
+
 		computeSizeCallback.dispose();
 		computeSizeCallback = null;
 		computeSizeProc = 0;
@@ -5340,31 +5406,6 @@ void releaseDisplay () {
 	flushRect = null;
 	exposeEvent = null;
 	idleLock = null;
-
-	/* Save window trim caches */
-	String userHome = System.getProperty ("user.home"); //$NON-NLS-1$
-	if (userHome != null && !IGNORE_TRIM_PREFS) {
-		File dir = new File (userHome, ".swt");
-		if ((dir.exists () && dir.isDirectory ()) || dir.mkdirs ()) {
-			File file = new File (dir, "trims.prefs");
-			Properties props = new Properties ();
-			StringBuilder buf = new StringBuilder ();
-            for (int w : trimWidths) {
-                buf.append(w).append(' ');
-            }
-			props.put ("trimWidths", buf.toString ());
-			buf = new StringBuilder();
-            for (int h : trimHeights) {
-                buf.append(h).append(' ');
-            }
-			props.put ("trimHeights", buf.toString ());
-			try (FileOutputStream fos = new FileOutputStream (file)){
-				props.store (fos, null);
-			} catch (IOException e) {
-				// skip saving trim caches
-			}
-		}
-	}
 }
 
 /**
@@ -6861,6 +6902,19 @@ void menuItemsChangedProc(long model, int position, int removed, int added, long
     if (widget instanceof Menu menu) {
         menu.modelItemsChanged();
     }
+}
+
+/**
+ * GTK4 only: one-shot tick callback added by Control#queueDrawAfterSnapshot.
+ * GTK runs it at the start of the next frame, before that frame is drawn.
+ */
+boolean redrawTickProc(long handle, long frameClock, long user_data) {
+	GTK.gtk_widget_queue_draw(handle);
+	if (getWidget(handle) instanceof Control control) {
+		control.redrawTickPending = false;
+		control.redrawChildren();
+	}
+	return false; // G_SOURCE_REMOVE
 }
 
 void resizeProc(long handle, int width, int height) {

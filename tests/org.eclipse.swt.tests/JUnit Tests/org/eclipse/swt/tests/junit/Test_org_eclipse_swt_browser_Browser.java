@@ -18,6 +18,8 @@ import static org.eclipse.swt.browser.LocationListener.changedAdapter;
 import static org.eclipse.swt.browser.LocationListener.changingAdapter;
 import static org.eclipse.swt.browser.ProgressListener.completedAdapter;
 import static org.eclipse.swt.browser.VisibilityWindowListener.showAdapter;
+import static org.eclipse.swt.tests.junit.SwtTestUtil.JENKINS_DETECT_ENV_VAR;
+import static org.eclipse.swt.tests.junit.SwtTestUtil.JENKINS_DETECT_REGEX;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -91,6 +93,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -166,7 +169,6 @@ public static void setupEdgeEnvironment() {
 @BeforeEach
 public void setUp(TestInfo testInfo) {
 	this.testInfo = testInfo;
-	super.setUp();
 	testNumber ++;
 	secondsToWaitTillFail = Math.max(15, debug_show_browser_timeout_seconds);
 
@@ -1118,15 +1120,13 @@ public void test_StatusTextListener_addAndRemove() {
  * Note: Historically one could execute some javascript to change status bar (window.status=txt).
  * But most browsers don't support this anymore. Only hovering over a hyperlink changes status.
  *
- * StatusTextListener may be triggered upon page load also. So this test can pass if
- * a page load sets the status text (on older browsers) or passes when the mouse hovers
- * over the hyperlink (newer Webkit2+) browser.
+ * StatusTextListener may be triggered upon page load also (e.g. by IE). Therefore only
+ * events whose text contains the link target are considered.
  */
 @Test
 @Tag("gtk4-todo")
 public void test_StatusTextListener_hoverMouseOverLink() {
-	assumeFalse(isEdge, "no API in Edge for this");
-
+	assumeFalse((SwtTestUtil.isWindows || SwtTestUtil.isCocoa) && SwtTestUtil.isRunningOnJenkins(), "Display.setCursorLocation doesn't work on Jenkins Windows/macOS - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571");
 	AtomicBoolean statusChanged = new AtomicBoolean(false);
 	int size = 500;
 
@@ -1158,7 +1158,10 @@ public void test_StatusTextListener_hoverMouseOverLink() {
 	}));
 
 	browser.addStatusTextListener(event -> {
-		statusChanged.set(true);
+		// Only react to the event for the hover, not to others, e.g. from page load
+		if (event.text != null && event.text.contains("localhost")) {
+			statusChanged.set(true);
+		}
 	});
 
 	shell.open();
@@ -1260,7 +1263,6 @@ public void test_setTextContainingScript_applicationLayerProgressListenerMustSee
 
 @Test
 public void test_setUrl_local() {
-	assumeFalse(SwtTestUtil.isCocoa, "Test fails on Mac, see https://github.com/eclipse-platform/eclipse.platform.swt/issues/722");
 	String expectedTitle = "Website Title";
 	Runnable browserSetFunc = () -> {
 		String url = getValidFileUrl();
@@ -1293,8 +1295,6 @@ public void test_setUrl_invalid_url_local() {
 
 @Test
 public void test_setUrl_remote() throws IOException {
-	assumeFalse(SwtTestUtil.isCocoa, "Test fails on Mac, see https://github.com/eclipse-platform/eclipse.platform.swt/issues/722");
-
 	try (var server = new EchoHttpServer()) {
 
 		String url = server.getEchoUrl("test_setUrl_remote");
@@ -2298,12 +2298,8 @@ public void test_evaluate_null() {
  */
 @Test
 public void test_evaluate_invalid_return_value() {
-	if (SwtTestUtil.isWindows) {
-		/* Bug 508210 . Inconsistent beahiour on windows at the moment.
-		 * Fixing requires deeper investigation. Disabling newly added test for now.
-		 */
-		return;
-	}
+	// Fixing requires deeper investigation
+	assumeFalse(SwtTestUtil.isWindows, "Bug 508210: inconsistent behavior on Windows");
 
 	final AtomicInteger exception = new AtomicInteger(-1);
 	browser.addProgressListener(completedAdapter(event -> {
@@ -3439,6 +3435,61 @@ public void test_TabTraversalOutOfBrowser() {
 	assertTrue(waitForPassCondition(textGainedFocus::get));
 	assertFalse(browser.isFocusControl());
 	assertTrue(text.isFocusControl());
+}
+
+// Regression test for https://github.com/eclipse-platform/eclipse.platform.swt/issues/4010
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.setCursorLocation doesn't work on Jenkins Windows - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+@Test
+public void test_disposeInFallbackMouseExitListener() {
+	assumeTrue(isEdge, "This test is intended for Edge only");
+
+	Display display = shell.getDisplay();
+	Point originalCursorLocation = display.getCursorLocation();
+	Text otherControl = new Text(shell, SWT.NONE);
+	shell.setSize(400, 200);
+	shell.layout();
+
+	AtomicBoolean loaded = new AtomicBoolean();
+	AtomicBoolean enteredByFallback = new AtomicBoolean();
+	AtomicBoolean disposedByFallback = new AtomicBoolean();
+	// Native mouse events must not satisfy the test: disposal must happen inside
+	// the fallback callback, before it attempts to schedule the next timer.
+	Supplier<Boolean> fromFallback = () -> StackWalker.getInstance().walk(frames ->
+		frames.anyMatch(frame -> frame.getClassName().equals("org.eclipse.swt.browser.Edge")
+			&& frame.getMethodName().equals("handleFallbackMouseMovement")));
+	browser.addListener(SWT.MouseEnter, ignored -> {
+		if (fromFallback.get()) {
+			enteredByFallback.set(true);
+		}
+	});
+	browser.addListener(SWT.MouseExit, ignored -> {
+		if (enteredByFallback.get() && fromFallback.get()) {
+			disposedIntentionally = true;
+			browser.dispose();
+			disposedByFallback.set(true);
+		}
+	});
+	browser.addProgressListener(completedAdapter(ignored -> loaded.set(true)));
+	browser.setJavascriptEnabled(false);
+
+	try {
+		// Start outside the browser so the fallback observes a subsequent entry.
+		display.setCursorLocation(otherControl.toDisplay(10, 10));
+		browser.setText("<html><body>Fallback mouse events</body></html>");
+		shell.open();
+		shell.forceActive();
+		otherControl.forceFocus();
+		assertTrue(waitForPassCondition(loaded::get), "Page did not load");
+		assertNotNull(display.getFocusControl(), "The fallback requires an SWT control to have focus");
+
+		display.setCursorLocation(browser.toDisplay(20, 20));
+		assertTrue(waitForPassCondition(enteredByFallback::get), "Fallback MouseEnter was not received");
+		display.setCursorLocation(otherControl.toDisplay(10, 10));
+		assertTrue(waitForPassCondition(disposedByFallback::get), "Fallback MouseExit did not dispose the browser");
+		assertTrue(browser.isDisposed());
+	} finally {
+		display.setCursorLocation(originalCursorLocation);
+	}
 }
 
 // Regression test for https://github.com/eclipse-platform/eclipse.platform.swt/issues/2806

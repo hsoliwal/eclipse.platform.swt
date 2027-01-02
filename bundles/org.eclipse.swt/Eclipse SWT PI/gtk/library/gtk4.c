@@ -2110,18 +2110,6 @@ fail:
 }
 #endif
 
-#ifndef NO_gtk_1icon_1paintable_1get_1file
-JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1icon_1paintable_1get_1file)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	GTK4_NATIVE_ENTER(env, that, gtk_1icon_1paintable_1get_1file_FUNC);
-	rc = (jlong)gtk_icon_paintable_get_file((GtkIconPaintable *)arg0);
-	GTK4_NATIVE_EXIT(env, that, gtk_1icon_1paintable_1get_1file_FUNC);
-	return rc;
-}
-#endif
-
 #ifndef NO_gtk_1icon_1theme_1get_1for_1display
 JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1icon_1theme_1get_1for_1display)
 	(JNIEnv *env, jclass that, jlong arg0)
@@ -2869,6 +2857,19 @@ fail:
 }
 #endif
 
+#ifndef NO_gtk_1symbolic_1paintable_1snapshot_1symbolic
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1symbolic_1paintable_1snapshot_1symbolic)
+	(JNIEnv *env, jclass that, jlong arg0, jlong arg1, jint arg2, jint arg3, jobject arg4, jlong arg5)
+{
+	GdkRGBA _arg4, *lparg4=NULL;
+	GTK4_NATIVE_ENTER(env, that, gtk_1symbolic_1paintable_1snapshot_1symbolic_FUNC);
+	if (arg4) if ((lparg4 = getGdkRGBAFields(env, arg4, &_arg4)) == NULL) goto fail;
+	gtk_symbolic_paintable_snapshot_symbolic((GtkSymbolicPaintable *)arg0, (GdkSnapshot *)arg1, (double)arg2, (double)arg3, (const GdkRGBA *)lparg4, (gsize)arg5);
+fail:
+	GTK4_NATIVE_EXIT(env, that, gtk_1symbolic_1paintable_1snapshot_1symbolic_FUNC);
+}
+#endif
+
 #ifndef NO_gtk_1text_1get_1buffer
 JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1text_1get_1buffer)
 	(JNIEnv *env, jclass that, jlong arg0)
@@ -2878,6 +2879,40 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1text_1get_1buffer)
 	rc = (jlong)gtk_text_get_buffer((GtkText *)arg0);
 	GTK4_NATIVE_EXIT(env, that, gtk_1text_1get_1buffer_FUNC);
 	return rc;
+}
+#endif
+
+#ifndef NO_gtk_1text_1get_1invisible_1char
+JNIEXPORT jchar JNICALL GTK4_NATIVE(gtk_1text_1get_1invisible_1char)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	jchar rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1text_1get_1invisible_1char_FUNC);
+	rc = (jchar)gtk_text_get_invisible_char((GtkText *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1text_1get_1invisible_1char_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_gtk_1text_1get_1visibility
+JNIEXPORT jboolean JNICALL GTK4_NATIVE(gtk_1text_1get_1visibility)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	jboolean rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1text_1get_1visibility_FUNC);
+	rc = (jboolean)gtk_text_get_visibility((GtkText *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1text_1get_1visibility_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_gtk_1text_1set_1invisible_1char
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1text_1set_1invisible_1char)
+	(JNIEnv *env, jclass that, jlong arg0, jchar arg1)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1text_1set_1invisible_1char_FUNC);
+	gtk_text_set_invisible_char((GtkText *)arg0, (gunichar)arg1);
+	GTK4_NATIVE_EXIT(env, that, gtk_1text_1set_1invisible_1char_FUNC);
 }
 #endif
 
@@ -2988,6 +3023,18 @@ JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1widget_1add_1controller)
 	GTK4_NATIVE_ENTER(env, that, gtk_1widget_1add_1controller_FUNC);
 	gtk_widget_add_controller((GtkWidget *)arg0, (GtkEventController *)arg1);
 	GTK4_NATIVE_EXIT(env, that, gtk_1widget_1add_1controller_FUNC);
+}
+#endif
+
+#ifndef NO_gtk_1widget_1add_1tick_1callback
+JNIEXPORT jint JNICALL GTK4_NATIVE(gtk_1widget_1add_1tick_1callback)
+	(JNIEnv *env, jclass that, jlong arg0, jlong arg1, jlong arg2, jlong arg3)
+{
+	jint rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1widget_1add_1tick_1callback_FUNC);
+	rc = (jint)gtk_widget_add_tick_callback((GtkWidget *)arg0, (GtkTickCallback)arg1, (gpointer)arg2, (GDestroyNotify)arg3);
+	GTK4_NATIVE_EXIT(env, that, gtk_1widget_1add_1tick_1callback_FUNC);
+	return rc;
 }
 #endif
 

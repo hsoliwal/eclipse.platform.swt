@@ -182,6 +182,7 @@ public class StyledText extends Canvas {
 	boolean editable = true;
 	boolean wordWrap = false;			// text is wrapped automatically
 	boolean visualWrap = false;		// process line breaks inside logical lines (inserted by BidiSegmentEvent)
+	boolean separatorWrap = false;	// the content has U+2028 or U+2029, which break a line into rows
 	boolean hasStyleWithVariableHeight = false;
 	boolean hasVerticalIndent = false;
 	boolean doubleClickEnabled = true;	// see getDoubleClickEnabled
@@ -2476,6 +2477,10 @@ void doLineEnd() {
 			int lineIndex = getVisualLineIndex(layout, offsetInLine);
 			int[] offsets = layout.getLineOffsets();
 			lineEndOffset = lineOffset + offsets[lineIndex + 1];
+			if (lineIndex + 1 < layout.getLineCount()) {
+				// stay before a separator, the offset after it is on the next row
+				if (isUnicodeLineSeparator(content.getTextRange(lineEndOffset - 1, 1).charAt(0))) lineEndOffset--;
+			}
 			renderer.disposeTextLayout(layout);
 		} else {
 			int lineLength = content.getLine(caretLine).length();
@@ -2565,6 +2570,11 @@ void doLineUp(boolean select) {
 	columnX = oldColumnX + hScrollChange;
 }
 void doMouseLinkCursor() {
+	if (!renderer.hasLinks && !isListening(ST.LineGetStyle)) {
+		// querying the pointer costs two X server round trips on GTK, and without links the cursor does not depend on it
+		setLinkCursor(-1);
+		return;
+	}
 	Display display = getDisplay();
 	Point point = display.getCursorLocation();
 	point = display.map(null, this, point);
@@ -2572,7 +2582,9 @@ void doMouseLinkCursor() {
 }
 void doMouseLinkCursor(int x, int y) {
 	// the pointer cannot be over a widget that is not effectively visible: no hit test
-	int offset = isEffectivelyVisible() ? getOffsetAtPoint(x, y, null, true) : -1;
+	setLinkCursor(isEffectivelyVisible() ? getOffsetAtPoint(x, y, null, true) : -1);
+}
+void setLinkCursor(int offset) {
 	Display display = getDisplay();
 	Cursor newCursor = cursor;
 	if (renderer.hasLink(offset)) {
@@ -3714,19 +3726,29 @@ Rectangle getBoundsAtOffset(int offset) {
 	if (line.length() != 0) {
 		TextLayout layout = renderer.getTextLayout(lineIndex);
 		int offsetInLine = Math.min (layout.getText().length(), Math.max (0, offset - lineOffset));
-		bounds = layout.getBounds(offsetInLine, offsetInLine);
-		if (getListeners(ST.LineGetSegments).length > 0 && caretAlignment == PREVIOUS_OFFSET_TRAILING && offsetInLine != 0) {
+		if (offsetInLine == line.length() && isUnicodeLineSeparator(line.charAt(offsetInLine - 1))) {
+			// the line ends with an empty row
+			Point point = layout.getLocation(offsetInLine, false);
+			bounds = new Rectangle (point.x, point.y, 0, layout.getLineBounds(layout.getLineCount() - 1).height);
+		} else if (getListeners(ST.LineGetSegments).length > 0 && caretAlignment == PREVIOUS_OFFSET_TRAILING && offsetInLine != 0 && !isUnicodeLineSeparator(line.charAt(offsetInLine - 1))) {
+			bounds = layout.getBounds(offsetInLine, offsetInLine);
 			offsetInLine = layout.getPreviousOffset(offsetInLine, SWT.MOVEMENT_CLUSTER);
 			Point point = layout.getLocation(offsetInLine, true);
 			bounds = new Rectangle (point.x, point.y, 0, bounds.height);
+		} else if (offsetInLine < line.length() && isUnicodeLineSeparator(line.charAt(offsetInLine))) {
+			// a separator draws nothing, so its glyph bounds can be empty
+			Point point = layout.getLocation(offsetInLine, false);
+			bounds = new Rectangle (point.x, point.y, 0, layout.getLineBounds(layout.getLineIndex(offsetInLine)).height);
+		} else {
+			bounds = layout.getBounds(offsetInLine, offsetInLine);
 		}
 		renderer.disposeTextLayout(layout);
 	} else {
 		bounds = new Rectangle (0, 0, 0, renderer.getLineHeight());
 	}
-	if (Arrays.binarySearch(caretOffsets, offset) >= 0 && !isWordWrap()) {
+	if (Arrays.binarySearch(caretOffsets, offset) >= 0 && !wordWrap) {
 		int lineEnd = lineOffset + line.length();
-		if (offset == lineEnd) {
+		if (offset == lineEnd || offset < lineEnd && isUnicodeLineSeparator(line.charAt(offset - lineOffset))) {
 			bounds.width += getCaretWidth();
 		}
 	}
@@ -5053,7 +5075,7 @@ StyledTextEvent getBidiSegments(int lineOffset, String line) {
 	}
 	if (hasSegmentsChars && !visualWrap) {
 		for (char segmentsChar : segmentsChars) {
-			if (segmentsChar == '\n' || segmentsChar == '\r') {
+			if (segmentsChar == '\n' || segmentsChar == '\r' || isUnicodeLineSeparator(segmentsChar)) {
 				visualWrap = true;
 				break;
 			}
@@ -5581,7 +5603,8 @@ int getVisualLineIndex(TextLayout layout, int offsetInLine) {
 	int lineIndex = layout.getLineIndex(offsetInLine);
 	int[] offsets = layout.getLineOffsets();
 	Caret caret = super.getCaret();
-	if (caret != null && lineIndex != 0 && offsetInLine == offsets[lineIndex]) {
+	// an offset after a separator always starts its row, only a soft wrap is ambiguous
+	if (caret != null && lineIndex != 0 && offsetInLine == offsets[lineIndex] && !isUnicodeLineSeparator(layout.getText().charAt(offsetInLine - 1))) {
 		int lineY = layout.getLineBounds(lineIndex).y;
 		int caretY = caret.getLocation().y - getLinePixel(getFirstCaretLine());
         if (lineY > caretY) {
@@ -5751,7 +5774,10 @@ Point getPointAtOffset(int offset) {
 	Point point;
 	TextLayout layout = renderer.getTextLayout(lineIndex);
 	if (lineLength != 0  && offsetInLine <= lineLength) {
-		if (offsetInLine == lineLength) {
+		if (offsetInLine == lineLength && isUnicodeLineSeparator(line.charAt(lineLength - 1))) {
+			// the line ends with an empty row
+			point = layout.getLocation(offsetInLine, false);
+		} else if (offsetInLine == lineLength) {
 			offsetInLine = layout.getPreviousOffset(offsetInLine, SWT.MOVEMENT_CLUSTER);
 			point = layout.getLocation(offsetInLine, true);
 		} else {
@@ -5761,14 +5787,14 @@ Point getPointAtOffset(int offset) {
 					break;
 				case PREVIOUS_OFFSET_TRAILING:
 				default:
-					boolean lineBegin = offsetInLine == 0;
+					boolean lineBegin = offsetInLine == 0 || isUnicodeLineSeparator(line.charAt(offsetInLine - 1));
 					// If word wrap is enabled, we should also consider offsets
 					// of wrapped line parts as line begin and do NOT go back.
 					// This prevents clients to jump one line higher than
 					// expected, see bug 488172.
 					// Respect caretAlignment at the caretOffset, unless there's
 					// a non-empty selection, see bug 488172 comment 6.
-					if (wordWrap && !lineBegin && (Arrays.binarySearch(caretOffsets, offset) < 0 || !hasNonEmptyRange())) {
+					if (wordWrap && !lineBegin && (Arrays.binarySearch(caretOffsets, offset) < 0 || hasNonEmptyRangeAt(offset))) {
 						int[] offsets = layout.getLineOffsets();
 						for (int i : offsets) {
 							if (i == offsetInLine) {
@@ -6708,7 +6734,7 @@ void handleTextChanged(TextChangedEvent event) {
 	if (!(blockSelection && blockXLocation != -1)) {
 		updateSelection(lastTextChangeStart, lastTextChangeReplaceCharCount, lastTextChangeNewCharCount);
 	}
-	if (lastTextChangeReplaceLineCount > 0 || wordWrap || visualWrap) {
+	if (lastTextChangeReplaceLineCount > 0 || isWordWrap()) {
 		claimBottomFreeSpace();
 	}
 	if (lastTextChangeReplaceCharCount > 0) {
@@ -6759,6 +6785,7 @@ void handleTextChanging(TextChangingEvent event) {
 	}
 	sendAccessibleTextChanged(lastTextChangeStart, 0, lastTextChangeReplaceCharCount);
 	renderer.textChanging(event);
+	if (event.newText != null) checkUnicodeLineSeparators(event.newText);
 
 	// Update the caret offset if it is greater than the length of the content.
 	// This is necessary since style range API may be called between the
@@ -8627,6 +8654,13 @@ void reset() {
 	if (horizontalBar != null) {
 		horizontalBar.setSelection(0);
 	}
+	separatorWrap = false;
+	// a viewport-mode document is not read as a whole: its lines are checked when they are laid out
+	if (!renderer.isViewportMode()) {
+		for (int i = 0, lineCount = content.getLineCount(); i < lineCount; i++) {
+			if (checkUnicodeLineSeparators(content.getLine(i))) break;
+		}
+	}
 	resetCache(0, 0);
 	int[] oldCaretOffsets = caretOffsets;
 	caretOffsets = new int[] {0};
@@ -8716,6 +8750,15 @@ void resetCache(int firstLine, int count) {
 boolean hasNonEmptyRange() {
 	for (int i = 0; i < selection.length; i += 2) {
 		if (selection[i] != selection[i + 1]) {
+			return true;
+		}
+	}
+	return false;
+}
+/** True when a non-empty selection range contains or touches the offset (no allocation). */
+boolean hasNonEmptyRangeAt(int offset) {
+	for (int i = 0; i < selection.length; i += 2) {
+		if (selection[i] != selection[i + 1] && selection[i] <= offset && offset <= selection[i + 1]) {
 			return true;
 		}
 	}
@@ -9466,6 +9509,9 @@ void setCaretLocations(final Point[] locations, int direction) {
 				final Rectangle characterBounds = getBoundsAtOffset(caretOffset);
 				graphicalLineFirstOffset = getOffsetAtPoint(new Point(leftMargin, characterBounds.y));
 				graphicalLineLastOffset = getOffsetAtPoint(new Point(leftMargin, characterBounds.y + graphicalLineHeight)) - 1;
+				// the empty row after a trailing paragraph separator can map past the end of the text
+				graphicalLineFirstOffset = Math.min(graphicalLineFirstOffset, getCharCount());
+				graphicalLineLastOffset = Math.min(graphicalLineLastOffset, getCharCount());
 				if (graphicalLineLastOffset < graphicalLineFirstOffset) {
 					graphicalLineLastOffset = getCharCount();
 				}
@@ -10212,7 +10258,17 @@ public void setLineBullet(int startLine, int lineCount, Bullet bullet) {
  * @return true if StyledText is in word wrap mode and false otherwise.
  */
 boolean isWordWrap() {
-	return wordWrap || visualWrap;
+	return wordWrap || visualWrap || separatorWrap;
+}
+static boolean isUnicodeLineSeparator(char c) {
+	return c == '\u2028' || c == '\u2029';
+}
+boolean checkUnicodeLineSeparators(String text) {
+	if (separatorWrap || text.indexOf('\u2028') == -1 && text.indexOf('\u2029') == -1) return false;
+	// the layout breaks lines at these, so a line can span several rows like a wrapped line
+	separatorWrap = true;
+	verticalScrollOffset = -1;
+	return true;
 }
 /**
  * Sets the indent of the specified lines.
@@ -12027,6 +12083,8 @@ void updateSelection(int startOffset, int replacedLength, int newLength) {
 }
 
 private void handleDPIChange(Event event) {
+	// A zoom change listener of a child may have disposed this widget while it was adapted
+	if (isDisposed()) return;
 	updateCaretVisibility();
 	setCaretLocations();
 	Set<Caret> caretSet = new LinkedHashSet<>();

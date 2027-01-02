@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.SWTError;
@@ -489,13 +490,8 @@ public void test_setItemCount_preservesPrefixSelectionAndEmptyNewRows() {
 
 @Test
 public void test_getItemHeight() {
-	if (SwtTestUtil.isGTK) {
-		//TODO Fix GTK failure.
-		if (SwtTestUtil.verbose) {
-			System.out.println("Excluded test_getItemHeight(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_widgets_List)");
-		}
-		return;
-	}
+	// TODO Fix GTK failure.
+	assumeFalse(SwtTestUtil.isGTK, "known failure on GTK");
 	FontData fontData = list.getFont().getFontData()[0];
 	int lineHeight;
 	Font font;
@@ -1482,13 +1478,8 @@ public void test_selectII() {
 @Override
 @Test
 public void test_setFontLorg_eclipse_swt_graphics_Font() {
-	if (SwtTestUtil.isGTK) {
-		//TODO Fix GTK failure.
-		if (SwtTestUtil.verbose) {
-			System.out.println("Excluded test_setFontLorg_eclipse_swt_graphics_Font(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_widgets_List)");
-		}
-		return;
-	}
+	// TODO Fix GTK failure.
+	assumeFalse(SwtTestUtil.isGTK, "known failure on GTK");
 	FontData fontData = list.getFont().getFontData()[0];
 	int lineHeight;
 	Font font;
@@ -2106,13 +2097,8 @@ public void test_setSelectionII() {
 
 @Test
 public void test_setTopIndexI() {
-	if (SwtTestUtil.isGTK) {
-		//TODO Fix GTK failure.
-		if (SwtTestUtil.verbose) {
-			System.out.println("Excluded test_setTopIndexI(org.eclipse.swt.tests.junit.Test_org_eclipse_swt_widgets_List)");
-		}
-		return;
-	}
+	// TODO Fix GTK failure.
+	assumeFalse(SwtTestUtil.isGTK, "known failure on GTK");
 	list.setTopIndex(3);
 	assertEquals(0, list.getTopIndex());
 	String[] items = { "item0", "item1", "item2", "item3" };
@@ -2294,5 +2280,22 @@ public void test_getItemHeight_returns_inconsistent_heights () {
 	int filledListItemHeight = list.getItemHeight();
 
 	assertEquals(emptyListItemHeight, filledListItemHeight);
+}
+@Test
+public void test_getItemHeightIsRowPitch() {
+	list.removeAll();
+	for (int i = 0; i < 5; i++) {
+		list.add("Item " + i);
+	}
+	int fiveRows = list.computeSize(SWT.DEFAULT, SWT.DEFAULT).y;
+	list.add("Item 5");
+	int sixRows = list.computeSize(SWT.DEFAULT, SWT.DEFAULT).y;
+	// one more item takes exactly one item height, so n * getItemHeight() fits n items
+	if (SwtTestUtil.isWindows) {
+		// Win32 rounds the total height up but the item height to nearest, so a scaled zoom can differ by one point
+		assertTrue(Math.abs(list.getItemHeight() - (sixRows - fiveRows)) <= 1);
+	} else {
+		assertEquals(list.getItemHeight(), sixRows - fiveRows);
+	}
 }
 }

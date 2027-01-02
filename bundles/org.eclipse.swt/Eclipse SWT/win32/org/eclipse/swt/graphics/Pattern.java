@@ -39,11 +39,8 @@ import org.eclipse.swt.internal.gdip.*;
  * @since 3.1
  */
 public class Pattern extends Resource {
-	// These are the possible fields with which a pattern can be initialized from the appropriate constructors.
-	private final Image image;
-	private float baseX1, baseY1, baseX2, baseY2;
-	private Color color1, color2;
-	private int alpha1, alpha2;
+
+	private final PatternData data;
 
 	private final Map<Integer, PatternHandle> zoomToHandle = new HashMap<>();
 
@@ -86,7 +83,7 @@ public Pattern(Device device, Image image) {
         SWT.error(SWT.ERROR_INVALID_ARGUMENT);
     }
 	this.device.checkGDIP();
-	this.image = image;
+	this.data = new ImagePatternData(this.device, image);
 	init();
 	this.device.registerResourceWithZoomSupport(this);
 }
@@ -171,37 +168,30 @@ public Pattern(Device device, float x1, float y1, float x2, float y2, Color colo
  */
 public Pattern(Device device, float x1, float y1, float x2, float y2, Color color1, int alpha1, Color color2, int alpha2) {
 	super(device);
-    if (color1 == null) {
-        SWT.error(SWT.ERROR_NULL_ARGUMENT);
-    }
-    if (color1.isDisposed()) {
-        SWT.error(SWT.ERROR_INVALID_ARGUMENT);
-    }
-    if (color2 == null) {
-        SWT.error(SWT.ERROR_NULL_ARGUMENT);
-    }
-    if (color2.isDisposed()) {
-        SWT.error(SWT.ERROR_INVALID_ARGUMENT);
-    }
-	this.baseX1 = x1;
-	this.baseX2 = x2;
-	this.baseY1 = y1;
-	this.baseY2 = y2;
-	this.color1 = color1;
-	this.color2 = color2;
-	this.alpha1 = alpha1;
-	this.alpha2 = alpha2;
-	this.image = null;
+	if (color1 == null) SWT.error(SWT.ERROR_NULL_ARGUMENT);
+	if (color1.isDisposed()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	if (color2 == null) SWT.error(SWT.ERROR_NULL_ARGUMENT);
+	if (color2.isDisposed()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	this.data = new GradientPatternData(this.device, x1, y1, x2, y2, color1, alpha1, color2, alpha2);
+	init();
+	this.device.registerResourceWithZoomSupport(this);
+}
+
+Pattern(PatternData data) {
+	super(data.device());
+	data.validate();
+	this.device.checkGDIP();
+	this.data = data;
 	init();
 	this.device.registerResourceWithZoomSupport(this);
 }
 
 private PatternHandle getPatternHandle(int zoom) {
-	return zoomToHandle.computeIfAbsent(zoom, z -> image != null ? new ImagePatternHandle(z) : new BasePatternHandle(z));
+	return zoomToHandle.computeIfAbsent(zoom, data::createHandle);
 }
 
 long getHandle(int zoom) {
-	return this.getPatternHandle(zoom).handle;
+	return this.getPatternHandle(zoom).getHandle();
 }
 
 @Override
@@ -229,14 +219,18 @@ void destroyHandlesExcept(Set<Integer> zoomLevels) {
  * @return the properties of this pattern, which can be used to create a copy of the pattern with the same properties as this pattern
  */
 PatternProperties getProperties() {
-	return new PatternProperties(image,  baseX1, baseY1, baseX2, baseY2, color1, alpha1, color2, alpha2);
+	if (data instanceof ImagePatternData image) return new PatternProperties(image.image());
+	GradientPatternData gradient = (GradientPatternData) data;
+	return new PatternProperties(gradient.x1(), gradient.y1(), gradient.x2(), gradient.y2(),
+			gradient.color1(), gradient.alpha1(), gradient.color2(), gradient.alpha2());
 }
 
-Pattern copy() {
-	if (image != null) {
-		return new Pattern(device, image);
-	}
-	return new Pattern(device, baseX1, baseY1, baseX2, baseY2, color1, alpha1, color2, alpha2);
+/**
+ * Stays readable after disposal, so that a {@code GC} replaying its operations can
+ * recreate a pattern whose original has already been disposed.
+ */
+PatternData getPatternData() {
+	return data;
 }
 
 /**
@@ -276,35 +270,70 @@ private static int colorRefToArgb(int colorRef, int alpha) {
 	return ((alpha & 0xFF) << 24) | ((colorRef >> 16) & 0xFF) | (colorRef & 0xFF00) | ((colorRef & 0xFF) << 16);
 }
 
-private class BasePatternHandle extends PatternHandle {
-	BasePatternHandle(int zoom) {
-		super(zoom);
+
+sealed interface PatternData permits GradientPatternData, ImagePatternData {
+	Device device();
+
+	PatternHandle createHandle(int zoom);
+
+	/**
+	 * Rejects data whose resources have been disposed in the meantime, so that a
+	 * pattern created from kept data fails like one created through the public
+	 * constructors.
+	 */
+	void validate();
+}
+
+private record GradientPatternData(Device device, float x1, float y1, float x2, float y2, Color color1, int alpha1,
+		Color color2, int alpha2) implements PatternData {
+	@Override
+	public PatternHandle createHandle(int zoom) {
+		return new GradientPatternHandle(this, zoom);
 	}
 
 	@Override
-	long createHandle(int zoom) {
+	public void validate() {
+		if (color1.isDisposed()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+		if (color2.isDisposed()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	}
+}
+
+private record ImagePatternData(Device device, Image image) implements PatternData {
+	@Override
+	public PatternHandle createHandle(int zoom) {
+		return new ImagePatternHandle(this, zoom);
+	}
+
+	@Override
+	public void validate() {
+		if (image.isDisposed()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+	}
+}
+
+private static final class GradientPatternHandle extends PatternHandle {
+	GradientPatternHandle(GradientPatternData data, int zoom) {
+		super(createBrush(data, zoom));
+	}
+
+	private static long createBrush(GradientPatternData data, int zoom) {
 		long handle;
-		float x1 = Win32DPIUtils.pointToPixel(baseX1, zoom);
-		float y1 = Win32DPIUtils.pointToPixel(baseY1, zoom);
-		float x2 = Win32DPIUtils.pointToPixel(baseX2, zoom);
-		float y2 = Win32DPIUtils.pointToPixel(baseY2, zoom);
-        if (color1.isDisposed()) {
-            SWT.error(SWT.ERROR_INVALID_ARGUMENT);
-        }
-        if (color2.isDisposed()) {
-            SWT.error(SWT.ERROR_INVALID_ARGUMENT);
-        }
-		device.checkGDIP();
-		int colorRef1 = color1.handle;
-		int foreColor = colorRefToArgb(colorRef1, alpha1);
+		float x1 = Win32DPIUtils.pointToPixel(data.x1(), zoom);
+		float y1 = Win32DPIUtils.pointToPixel(data.y1(), zoom);
+		float x2 = Win32DPIUtils.pointToPixel(data.x2(), zoom);
+		float y2 = Win32DPIUtils.pointToPixel(data.y2(), zoom);
+		if (data.color1().isDisposed()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+		if (data.color2().isDisposed()) SWT.error(SWT.ERROR_INVALID_ARGUMENT);
+		data.device().checkGDIP();
+		int colorRef1 = data.color1().handle;
+		int foreColor = colorRefToArgb(colorRef1, data.alpha1());
 		if (x1 == x2 && y1 == y2) {
 			handle = Gdip.SolidBrush_new(foreColor);
             if (handle == 0) {
                 SWT.error(SWT.ERROR_NO_HANDLES);
             }
 		} else {
-			int colorRef2 = color2.handle;
-			int backColor = colorRefToArgb(colorRef2, alpha2);
+			int colorRef2 = data.color2().handle;
+			int backColor = colorRefToArgb(colorRef2, data.alpha2());
 			PointF p1 = new PointF();
 			p1.X = x1;
 			p1.Y = y1;
@@ -312,11 +341,9 @@ private class BasePatternHandle extends PatternHandle {
 			p2.X = x2;
 			p2.Y = y2;
 			handle = Gdip.LinearGradientBrush_new(p1, p2, foreColor, backColor);
-            if (handle == 0) {
-                SWT.error(SWT.ERROR_NO_HANDLES);
-            }
-			if (alpha1 != 0xFF || alpha2 != 0xFF) {
-				int a = (int)((alpha1 & 0xFF) * 0.5f + (alpha2 & 0xFF) * 0.5f);
+			if (handle == 0) SWT.error(SWT.ERROR_NO_HANDLES);
+			if (data.alpha1() != 0xFF || data.alpha2() != 0xFF) {
+				int a = (int)((data.alpha1() & 0xFF) * 0.5f + (data.alpha2() & 0xFF) * 0.5f);
 				int r = (int)((colorRef1 & 0xFF) * 0.5f + (colorRef2 & 0xFF) * 0.5f);
 				int g = (int)(((colorRef1 & 0xFF00) >> 8) * 0.5f + ((colorRef2 & 0xFF00) >> 8) * 0.5f);
 				int b = (int)(((colorRef1 & 0xFF0000) >> 16) * 0.5f + ((colorRef2 & 0xFF0000) >> 16) * 0.5f);
@@ -328,22 +355,25 @@ private class BasePatternHandle extends PatternHandle {
 	}
 }
 
-private class ImagePatternHandle extends PatternHandle {
+private static final class ImagePatternHandle extends PatternHandle {
 	private Image.GdipImage gdipImage;
 
-	ImagePatternHandle(int zoom) {
-		super(zoom);
+	ImagePatternHandle(ImagePatternData data, int zoom) {
+		this(data.image().createGdipImage(zoom));
 	}
 
-	@Override
-	long createHandle(int zoom) {
-		gdipImage = image.createGdipImage(zoom);
+	private ImagePatternHandle(Image.GdipImage gdipImage) {
+		super(createBrush(gdipImage));
+		this.gdipImage = gdipImage;
+	}
+
+	private static long createBrush(Image.GdipImage gdipImage) {
 		long img = gdipImage.bitmap();
 		int width = Gdip.Image_GetWidth(img);
 		int height = Gdip.Image_GetHeight(img);
 		long handle = Gdip.TextureBrush_new(img, Gdip.WrapModeTile, 0, 0, width, height);
 		if (handle == 0) {
-			cleanupBitmap();
+			gdipImage.destroy();
 			SWT.error(SWT.ERROR_NO_HANDLES);
 		}
 		return handle;
@@ -365,14 +395,16 @@ private class ImagePatternHandle extends PatternHandle {
 	}
 }
 
-private abstract class PatternHandle {
+private static abstract class PatternHandle {
 	private final long handle;
 
-	PatternHandle(int zoom) {
-		this.handle = createHandle(zoom);
+	PatternHandle(long handle) {
+		this.handle = handle;
 	}
 
-	abstract long createHandle(int zoom);
+	final long getHandle() {
+		return handle;
+	}
 
 	protected void destroy() {
 		switch (Gdip.Brush_GetType(handle)) {

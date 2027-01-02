@@ -420,6 +420,8 @@ public class OS extends C {
 	public static final int FSHIFT = 0x4;
 	public static final int FVIRTKEY = 0x1;
 	public static final int GA_ROOT = 0x2;
+	public static final int GCLP_HICON = -14;
+	public static final int GCLP_HICONSM = -34;
 	public static final int GCP_REORDER = 0x0002;
 	public static final int GCP_GLYPHSHAPE = 0x0010;
 	public static final int GCP_LIGATE = 0x0020;
@@ -943,6 +945,7 @@ public class OS extends C {
 	public static final int PLANES = 0xe;
 	public static final int PM_NOREMOVE = 0x0;
 	public static final int PM_NOYIELD = 0x2;
+	public static final int PW_CLIENTONLY = 0x1;
 	public static final int PW_RENDERFULLCONTENT = 0x2; // undocumented ( >= Windows 8.1)
 	public static final int QS_HOTKEY = 0x0080;
 	public static final int QS_KEY = 0x0001;
@@ -1081,6 +1084,7 @@ public class OS extends C {
 	public static final int SM_CYDOUBLECLK = 37;
 	public static final int SM_CXEDGE = 0x2d;
 	public static final int SM_CXFOCUSBORDER = 83;
+	public static final int SM_CYFOCUSBORDER = 84;
 	public static final int SM_CXHSCROLL = 0x15;
 	public static final int SM_CXICON = 0x0b;
 	public static final int SM_CYICON = 0x0c;
@@ -2553,6 +2557,8 @@ public static final native boolean GetCharWidth (long hdc, int iFirstChar, int i
  */
 public static final native boolean GetClassInfo (long hInstance, char [] lpClassName, WNDCLASS lpWndClass);
 /** @param hWnd cast=(HWND) */
+public static final native long GetClassLongPtr (long hWnd, int nIndex);
+/** @param hWnd cast=(HWND) */
 public static final native int GetClassName (long hWnd, char [] lpClassName, int nMaxCount);
 /**
  * @param hWnd cast=(HWND)
@@ -3046,6 +3052,10 @@ public static final native boolean InvalidateRect (long hWnd, RECT lpRect, boole
 public static final native boolean InvalidateRgn (long hWnd, long hRgn, boolean bErase);
 /** @method flags=no_gen */
 public static final native boolean IsDarkModeAvailable();
+/** @method flags=no_gen */
+public static final native void FlushMenuThemes();
+/** @method flags=no_gen */
+public static final native void RefreshImmersiveColorPolicyState();
 /** @param hWnd cast=(HWND) */
 public static final native boolean IsHungAppWindow (long hWnd);
 /** @param hWnd cast=(HWND) */
@@ -4105,6 +4115,11 @@ public static final native boolean SetBrushOrgEx (long hdc, int nXOrg, int nYOrg
 /** @param hWnd cast=(HWND) */
 public static final native long SetCapture (long hWnd);
 public static final native boolean SetCaretPos (int X, int Y);
+/**
+ * @param hWnd cast=(HWND)
+ * @param dwNewLong cast=(LONG_PTR)
+ */
+public static final native long SetClassLongPtr (long hWnd, int nIndex, long dwNewLong);
 /** @param AppID flags=no_out */
 public static final native int SetCurrentProcessExplicitAppUserModelID (char[] AppID);
 /** @param hCursor cast=(HCURSOR) */

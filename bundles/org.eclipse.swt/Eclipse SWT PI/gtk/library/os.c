@@ -1664,26 +1664,6 @@ JNIEXPORT jlong JNICALL GDK_NATIVE(gdk_1pixbuf_1get_1from_1surface)
 }
 #endif
 
-#ifndef NO_gdk_1pixbuf_1get_1from_1texture
-JNIEXPORT jlong JNICALL GDK_NATIVE(gdk_1pixbuf_1get_1from_1texture)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	GDK_NATIVE_ENTER(env, that, gdk_1pixbuf_1get_1from_1texture_FUNC);
-/*
-	rc = (jlong)gdk_pixbuf_get_from_texture((GdkTexture *)arg0);
-*/
-	{
-		GDK_LOAD_FUNCTION(fp, gdk_pixbuf_get_from_texture)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(GdkTexture *))fp)((GdkTexture *)arg0);
-		}
-	}
-	GDK_NATIVE_EXIT(env, that, gdk_1pixbuf_1get_1from_1texture_FUNC);
-	return rc;
-}
-#endif
-
 #ifndef NO_gdk_1pixbuf_1get_1from_1window
 JNIEXPORT jlong JNICALL GDK_NATIVE(gdk_1pixbuf_1get_1from_1window)
 	(JNIEnv *env, jclass that, jlong arg0, jint arg1, jint arg2, jint arg3, jint arg4)
@@ -2613,18 +2593,6 @@ JNIEXPORT jlong JNICALL GDK_NATIVE(gdk_1texture_1new_1for_1pixbuf)
 	GDK_NATIVE_ENTER(env, that, gdk_1texture_1new_1for_1pixbuf_FUNC);
 	rc = (jlong)gdk_texture_new_for_pixbuf((GdkPixbuf *)arg0);
 	GDK_NATIVE_EXIT(env, that, gdk_1texture_1new_1for_1pixbuf_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_gdk_1texture_1new_1from_1file
-JNIEXPORT jlong JNICALL GDK_NATIVE(gdk_1texture_1new_1from_1file)
-	(JNIEnv *env, jclass that, jlong arg0, jlong arg1)
-{
-	jlong rc = 0;
-	GDK_NATIVE_ENTER(env, that, gdk_1texture_1new_1from_1file_FUNC);
-	rc = (jlong)gdk_texture_new_from_file((GFile *)arg0, (GError **)arg1);
-	GDK_NATIVE_EXIT(env, that, gdk_1texture_1new_1from_1file_FUNC);
 	return rc;
 }
 #endif
@@ -10885,18 +10853,6 @@ JNIEXPORT jint JNICALL OS_NATIVE(XExposeEvent_1sizeof)
 }
 #endif
 
-#ifndef NO_XFocusChangeEvent_1sizeof
-JNIEXPORT jint JNICALL OS_NATIVE(XFocusChangeEvent_1sizeof)
-	(JNIEnv *env, jclass that)
-{
-	jint rc = 0;
-	OS_NATIVE_ENTER(env, that, XFocusChangeEvent_1sizeof_FUNC);
-	rc = (jint)XFocusChangeEvent_sizeof();
-	OS_NATIVE_EXIT(env, that, XFocusChangeEvent_1sizeof_FUNC);
-	return rc;
-}
-#endif
-
 #ifndef NO_XFree
 JNIEXPORT void JNICALL OS_NATIVE(XFree)
 	(JNIEnv *env, jclass that, jlong arg0)
@@ -11249,6 +11205,60 @@ JNIEXPORT jboolean JNICALL OS_NATIVE(g_1app_1info_1supports_1uris)
 	rc = (jboolean)g_app_info_supports_uris((GAppInfo *)arg0);
 	OS_NATIVE_EXIT(env, that, g_1app_1info_1supports_1uris_FUNC);
 	return rc;
+}
+#endif
+
+#ifndef NO_g_1application_1get_1default
+JNIEXPORT jlong JNICALL OS_NATIVE(g_1application_1get_1default)
+	(JNIEnv *env, jclass that)
+{
+	jlong rc = 0;
+	OS_NATIVE_ENTER(env, that, g_1application_1get_1default_FUNC);
+	rc = (jlong)g_application_get_default();
+	OS_NATIVE_EXIT(env, that, g_1application_1get_1default_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_g_1application_1id_1is_1valid
+JNIEXPORT jboolean JNICALL OS_NATIVE(g_1application_1id_1is_1valid)
+	(JNIEnv *env, jclass that, jbyteArray arg0)
+{
+	jbyte *lparg0=NULL;
+	jboolean rc = 0;
+	OS_NATIVE_ENTER(env, that, g_1application_1id_1is_1valid_FUNC);
+	if (arg0) if ((lparg0 = (*env)->GetByteArrayElements(env, arg0, NULL)) == NULL) goto fail;
+	rc = (jboolean)g_application_id_is_valid((const gchar *)lparg0);
+fail:
+	if (arg0 && lparg0) (*env)->ReleaseByteArrayElements(env, arg0, lparg0, 0);
+	OS_NATIVE_EXIT(env, that, g_1application_1id_1is_1valid_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_g_1application_1new
+JNIEXPORT jlong JNICALL OS_NATIVE(g_1application_1new)
+	(JNIEnv *env, jclass that, jbyteArray arg0, jint arg1)
+{
+	jbyte *lparg0=NULL;
+	jlong rc = 0;
+	OS_NATIVE_ENTER(env, that, g_1application_1new_FUNC);
+	if (arg0) if ((lparg0 = (*env)->GetByteArrayElements(env, arg0, NULL)) == NULL) goto fail;
+	rc = (jlong)g_application_new((const gchar *)lparg0, (GApplicationFlags)arg1);
+fail:
+	if (arg0 && lparg0) (*env)->ReleaseByteArrayElements(env, arg0, lparg0, 0);
+	OS_NATIVE_EXIT(env, that, g_1application_1new_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_g_1application_1set_1default
+JNIEXPORT void JNICALL OS_NATIVE(g_1application_1set_1default)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	OS_NATIVE_ENTER(env, that, g_1application_1set_1default_FUNC);
+	g_application_set_default((GApplication *)arg0);
+	OS_NATIVE_EXIT(env, that, g_1application_1set_1default_FUNC);
 }
 #endif
 
@@ -14424,20 +14434,6 @@ fail:
 }
 #endif
 
-#ifndef NO_memmove__Lorg_eclipse_swt_internal_gtk_XFocusChangeEvent_2JJ
-JNIEXPORT void JNICALL OS_NATIVE(memmove__Lorg_eclipse_swt_internal_gtk_XFocusChangeEvent_2JJ)
-	(JNIEnv *env, jclass that, jobject arg0, jlong arg1, jlong arg2)
-{
-	XFocusChangeEvent _arg0, *lparg0=NULL;
-	OS_NATIVE_ENTER(env, that, memmove__Lorg_eclipse_swt_internal_gtk_XFocusChangeEvent_2JJ_FUNC);
-	if (arg0) if ((lparg0 = &_arg0) == NULL) goto fail;
-	memmove((void *)lparg0, (const void *)arg1, (size_t)arg2);
-fail:
-	if (arg0 && lparg0) setXFocusChangeEventFields(env, arg0, lparg0);
-	OS_NATIVE_EXIT(env, that, memmove__Lorg_eclipse_swt_internal_gtk_XFocusChangeEvent_2JJ_FUNC);
-}
-#endif
-
 #ifndef NO_pango_1attr_1background_1new
 JNIEXPORT jlong JNICALL OS_NATIVE(pango_1attr_1background_1new)
 	(JNIEnv *env, jclass that, jshort arg0, jshort arg1, jshort arg2)
@@ -14826,6 +14822,24 @@ JNIEXPORT void JNICALL OS_NATIVE(pango_1context_1set_1language)
 	OS_NATIVE_ENTER(env, that, pango_1context_1set_1language_FUNC);
 	pango_context_set_language((PangoContext *)arg0, (PangoLanguage *)arg1);
 	OS_NATIVE_EXIT(env, that, pango_1context_1set_1language_FUNC);
+}
+#endif
+
+#ifndef NO_pango_1fc_1font_1map_1config_1changed
+JNIEXPORT void JNICALL OS_NATIVE(pango_1fc_1font_1map_1config_1changed)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	OS_NATIVE_ENTER(env, that, pango_1fc_1font_1map_1config_1changed_FUNC);
+/*
+	pango_fc_font_map_config_changed(arg0);
+*/
+	{
+		OS_LOAD_FUNCTION(fp, pango_fc_font_map_config_changed)
+		if (fp) {
+			((void (CALLING_CONVENTION*)(jlong))fp)(arg0);
+		}
+	}
+	OS_NATIVE_EXIT(env, that, pango_1fc_1font_1map_1config_1changed_FUNC);
 }
 #endif
 
@@ -15701,6 +15715,22 @@ JNIEXPORT void JNICALL OS_NATIVE(swt_1fixed_1add)
 }
 #endif
 
+#ifndef NO_swt_1fixed_1get_1child_1allocation
+JNIEXPORT jboolean JNICALL OS_NATIVE(swt_1fixed_1get_1child_1allocation)
+	(JNIEnv *env, jclass that, jlong arg0, jobject arg1)
+{
+	GtkAllocation _arg1, *lparg1=NULL;
+	jboolean rc = 0;
+	OS_NATIVE_ENTER(env, that, swt_1fixed_1get_1child_1allocation_FUNC);
+	if (arg1) if ((lparg1 = getGtkAllocationFields(env, arg1, &_arg1)) == NULL) goto fail;
+	rc = (jboolean)swt_fixed_get_child_allocation((GtkWidget*)arg0, (GtkAllocation *)lparg1);
+fail:
+	if (arg1 && lparg1) setGtkAllocationFields(env, arg1, lparg1);
+	OS_NATIVE_EXIT(env, that, swt_1fixed_1get_1child_1allocation_FUNC);
+	return rc;
+}
+#endif
+
 #ifndef NO_swt_1fixed_1get_1type
 JNIEXPORT jlong JNICALL OS_NATIVE(swt_1fixed_1get_1type)
 	(JNIEnv *env, jclass that)
@@ -15800,6 +15830,16 @@ JNIEXPORT jlong JNICALL OS_NATIVE(swt_1tree_1view_1column_1new_1for_1viewport)
 	rc = (jlong)swt_tree_view_column_new_for_viewport();
 	OS_NATIVE_EXIT(env, that, swt_1tree_1view_1column_1new_1for_1viewport_FUNC);
 	return rc;
+}
+#endif
+
+#ifndef NO_swt_1tree_1view_1snap_1rows
+JNIEXPORT void JNICALL OS_NATIVE(swt_1tree_1view_1snap_1rows)
+	(JNIEnv *env, jclass that)
+{
+	OS_NATIVE_ENTER(env, that, swt_1tree_1view_1snap_1rows_FUNC);
+	swt_tree_view_snap_rows();
+	OS_NATIVE_EXIT(env, that, swt_1tree_1view_1snap_1rows_FUNC);
 }
 #endif
 

@@ -96,6 +96,8 @@ public class Table extends Composite {
 	boolean customDraw, dragStarted, explorerTheme, firstColumnImage, fixScrollWidth, tipRequested, wasSelected, wasResized, painted;
 	boolean ignoreActivate, ignoreSelect, ignoreShrink, ignoreResize, ignoreColumnMove, ignoreColumnResize, fullRowSelect, settingItemHeight;
 	boolean headerItemDragging;
+	// intended transparency; the native background is opaque while redraw is off
+	boolean backgroundTransparent;
 	int itemHeight, lastIndexOf, lastWidth, sortDirection, resizeCount, selectionForeground, hotIndex;
 	int headerBackground = -1;
 	int headerForeground = -1;
@@ -925,7 +927,7 @@ LRESULT CDDS_SUBITEMPOSTPAINT (NMLVCUSTOMDRAW nmcd, long wParam, long lParam) {
 		* Update region is saved and restored around LVM_SETSELECTEDCOLUMN
 		* to prevent infinite WM_PAINT on Vista.
 		*/
-		if ((int)OS.SendMessage (handle, OS.LVM_GETBKCOLOR, 0, 0) != OS.CLR_NONE) {
+		if (!backgroundTransparent) {
 			if ((sortDirection & (SWT.UP | SWT.DOWN)) != 0) {
 				if (sortColumn != null && !sortColumn.isDisposed ()) {
 					int oldColumn = (int)OS.SendMessage (handle, OS.LVM_GETSELECTEDCOLUMN, 0, 0);
@@ -4131,10 +4133,8 @@ void sendEraseItemEvent (TableItem item, NMLVCUSTOMDRAW nmcd, long lParam, Event
 		}
 	} else {
 		data.foreground = OS.GetSysColor (OS.COLOR_GRAYTEXT);
-		data.background = OS.GetSysColor (OS.COLOR_3DFACE);
-        if (selected) {
-            clrSelectionBk = data.background;
-        }
+		data.background = hasCustomBackground () ? getBackgroundPixel () : OS.GetSysColor (OS.COLOR_3DFACE);
+		if (selected) clrSelectionBk = data.background;
 	}
 	data.font = item.getFont (nmcd.iSubItem);
 	data.uiState = (int)OS.SendMessage (handle, OS.WM_QUERYUISTATE, 0, 0);
@@ -4633,7 +4633,7 @@ void sendPaintItemEvent (TableItem item, NMLVCUSTOMDRAW nmcd) {
 		}
 	} else {
 		data.foreground = OS.GetSysColor (OS.COLOR_GRAYTEXT);
-		data.background = OS.GetSysColor (OS.COLOR_3DFACE);
+		data.background = hasCustomBackground () ? getBackgroundPixel () : OS.GetSysColor (OS.COLOR_3DFACE);
 	}
 	data.uiState = (int)OS.SendMessage (handle, OS.WM_QUERYUISTATE, 0, 0);
 	int nSavedDC = OS.SaveDC (hDC);
@@ -4743,6 +4743,7 @@ void setBackgroundPixel (int newPixel) {
 }
 
 void setBackgroundTransparent (boolean transparent) {
+	backgroundTransparent = transparent;
 	/*
 	* Bug in Windows.  When the table has the extended style
 	* LVS_EX_FULLROWSELECT and LVM_SETBKCOLOR is used with
@@ -4989,6 +4990,17 @@ void setDeferResize (boolean defer) {
 			}
 		}
 	}
+}
+
+@Override
+void updateDarkSystemTheme() {
+	boolean dark = display.useDarkModeExplorerTheme;
+	/* The table itself uses the Explorer theme in light mode as well */
+	OS.AllowDarkModeForWindow(handle, dark);
+	OS.SetWindowTheme(handle, Display.EXPLORER, null);
+	applyDarkSystemTheme(hwndHeader, dark);
+	applyDarkSystemTheme(headerToolTipHandle, dark);
+	applyDarkSystemTheme(itemToolTipHandle, dark);
 }
 
 void setCheckboxImageList (int width, int height, boolean fixScroll) {
@@ -5498,87 +5510,67 @@ public void setLinesVisible (boolean show) {
 }
 
 @Override
-public void setRedraw (boolean redraw) {
-	checkWidget ();
+boolean exemptsEmbeddedWin32ControlFromRedrawSuppression () {
 	/*
-	 * Feature in Windows.  When WM_SETREDRAW is used to turn
-	 * off drawing in a widget, it clears the WS_VISIBLE bits
-	 * and then sets them when redraw is turned back on.  This
-	 * means that WM_SETREDRAW will make a widget unexpectedly
-	 * visible.  The fix is to track the visibility state while
-	 * drawing is turned off and restore it when drawing is turned
-	 * back on.
+	 * Whether the exemption is safe for the scroll width update and the deferred
+	 * resize, which only run once a suppression is lifted, has not been evaluated.
 	 */
-	if (drawCount == 0) {
-		int bits = OS.GetWindowLong (handle, OS.GWL_STYLE);
-        if ((bits & OS.WS_VISIBLE) == 0) {
-            state |= HIDDEN;
-        }
-	}
-	if (redraw) {
-		if (--drawCount == 0) {
-			/*
-			* When many items are added to a table, it is faster to
-			* temporarily unsubclass the window proc so that messages
-			* are dispatched directly to the table.
-			*
-			* NOTE: This is optimization somewhat dangerous because any
-			* operation can occur when redraw is turned off, even operations
-			* where the table must be subclassed in order to have the correct
-			* behavior or work around a Windows bug.
-			*
-			* This code is intentionally commented.
-			*/
-//			subclass ();
+	return false;
+}
 
-			/* Set the width of the horizontal scroll bar */
-			setScrollWidth (null, true);
+@Override
+void enableNativeDrawing () {
+	/*
+	* When many items are added to a table, it is faster to
+	* temporarily unsubclass the window proc so that messages
+	* are dispatched directly to the table.
+	*
+	* NOTE: This is optimization somewhat dangerous because any
+	* operation can occur when redraw is turned off, even operations
+	* where the table must be subclassed in order to have the correct
+	* behavior or work around a Windows bug.
+	*
+	* This code is intentionally commented.
+	*/
+//	subclass ();
 
-			/*
-			* Bug in Windows.  For some reason, when WM_SETREDRAW is used
-			* to turn redraw back on this may result in a WM_SIZE.  If the
-			* table column widths are adjusted in WM_SIZE, blank lines may
-			* be inserted at the top of the widget.  A call to LVM_GETTOPINDEX
-			* will return a negative number (this is an impossible result).
-			* The fix is to send the resize notification after the size has
-			* been changed in the operating system.
-			*/
-			setDeferResize (true);
-			OS.SendMessage (handle, OS.WM_SETREDRAW, 1, 0);
-            if (hwndHeader != 0) {
-                OS.SendMessage(hwndHeader, OS.WM_SETREDRAW, 1, 0);
-            }
-			if ((state & HIDDEN) != 0) {
-				state &= ~HIDDEN;
-				OS.ShowWindow (handle, OS.SW_HIDE);
-			} else {
-				int flags = OS.RDW_ERASE | OS.RDW_FRAME | OS.RDW_INVALIDATE | OS.RDW_ALLCHILDREN;
-				OS.RedrawWindow (handle, null, 0, flags);
-			}
-			setDeferResize (false);
-		}
-	} else {
-		if (drawCount++ == 0) {
-			OS.SendMessage (handle, OS.WM_SETREDRAW, 0, 0);
-            if (hwndHeader != 0) {
-                OS.SendMessage(hwndHeader, OS.WM_SETREDRAW, 0, 0);
-            }
+	/* Set the width of the horizontal scroll bar */
+	setScrollWidth (null, true);
 
-			/*
-			* When many items are added to a table, it is faster to
-			* temporarily unsubclass the window proc so that messages
-			* are dispatched directly to the table.
-			*
-			* NOTE: This is optimization somewhat dangerous because any
-			* operation can occur when redraw is turned off, even operations
-			* where the table must be subclassed in order to have the correct
-			* behavior or work around a Windows bug.
-			*
-			* This code is intentionally commented.
-			*/
-//			unsubclass ();
-		}
-	}
+	/*
+	* Bug in Windows.  For some reason, when WM_SETREDRAW is used
+	* to turn redraw back on this may result in a WM_SIZE.  If the
+	* table column widths are adjusted in WM_SIZE, blank lines may
+	* be inserted at the top of the widget.  A call to LVM_GETTOPINDEX
+	* will return a negative number (this is an impossible result).
+	* The fix is to send the resize notification after the size has
+	* been changed in the operating system.
+	*/
+	setDeferResize (true);
+	// Before super repaints, so that its RDW_ALLCHILDREN reaches the header
+	if (hwndHeader != 0) OS.SendMessage (hwndHeader, OS.WM_SETREDRAW, 1, 0);
+	super.enableNativeDrawing ();
+	setDeferResize (false);
+}
+
+@Override
+void disableNativeDrawing () {
+	super.disableNativeDrawing ();
+	if (hwndHeader != 0) OS.SendMessage (hwndHeader, OS.WM_SETREDRAW, 0, 0);
+
+	/*
+	* When many items are added to a table, it is faster to
+	* temporarily unsubclass the window proc so that messages
+	* are dispatched directly to the table.
+	*
+	* NOTE: This is optimization somewhat dangerous because any
+	* operation can occur when redraw is turned off, even operations
+	* where the table must be subclassed in order to have the correct
+	* behavior or work around a Windows bug.
+	*
+	* This code is intentionally commented.
+	*/
+//	unsubclass ();
 }
 
 void setScrollWidth (int width) {
@@ -7145,7 +7137,7 @@ LRESULT WM_SETREDRAW (long wParam, long lParam) {
 	*/
 	if (wParam == 1) {
 		if ((int)OS.SendMessage (handle, OS.LVM_GETBKCOLOR, 0, 0) != OS.CLR_NONE) {
-			if (hooks (SWT.MeasureItem) || hooks (SWT.EraseItem) || hooks (SWT.PaintItem)) {
+			if (backgroundTransparent) {
 				OS.SendMessage (handle, OS.LVM_SETBKCOLOR, 0, OS.CLR_NONE);
 			}
 		}
@@ -8300,6 +8292,9 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 				}
 				if (drawForeground) {
 					int nSavedDC = OS.SaveDC (nmcd.hdc);
+					// The tooltip was sized from a measurement taken with the cell's own font, so the text
+					// has to be drawn with it as well; RestoreDC reverts the selection.
+					OS.SelectObject (nmcd.hdc, hFont);
 					int gridWidth = getLinesVisible () ? getGridLineWidthInPixels() : 0;
 					RECT insetRect = toolTipInset (cellRect);
 					OS.SetWindowOrgEx (nmcd.hdc, insetRect.left, insetRect.top, null);
@@ -8307,7 +8302,7 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 					data.device = display;
 					data.foreground = OS.GetTextColor (nmcd.hdc);
 					data.background = OS.GetBkColor (nmcd.hdc);
-					data.font = Font.win32_new (display, hFont);
+					data.font = SWTFontProvider.getFont (display, hFont, nativeZoom);
 					GC gc = createNewGC(nmcd.hdc, data);
 					int x = cellRect.left;
                     if (pinfo.iSubItem != 0) {
@@ -8363,9 +8358,13 @@ void destroyImageList() {
 	// the size of the image to the minimum (1,1) and then set the imageList to 0.
 	long hImageList = OS.ImageList_Create (1, 1, 0, 0, 0);
 	long oldStateImageList = OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_STATE, hImageList);
-	long oldhImageList = OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_SMALL, hImageList);
-	OS.ImageList_Destroy(oldStateImageList);
-	OS.ImageList_Destroy(oldhImageList);
+	/*
+	* Only the state image list is owned by the table. The LVSIL_SMALL image
+	* list is a handle of an ImageList that the Display shares among all
+	* controls, so it is only detached here and must not be destroyed.
+	*/
+	OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_SMALL, hImageList);
+	if (oldStateImageList != 0) OS.ImageList_Destroy(oldStateImageList);
 	OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_STATE, 0);
 	OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_SMALL, 0);
 	OS.ImageList_Destroy(hImageList);
@@ -8390,6 +8389,7 @@ private TableItem [] dpiResidentItems () {
 @Override
 void handleDPIChange(Event event, float scalingFactor) {
 	super.handleDPIChange(event, scalingFactor);
+	// A listener of a child may have disposed this widget while it was adapted
 	if (isDisposed()) return;
 	boolean previousSettingItemHeight = settingItemHeight;
 	settingItemHeight = true;
@@ -8424,9 +8424,16 @@ void handleDPIChange(Event event, float scalingFactor) {
 	// Resetting it will re-enable the default behavior again
 	setItemHeight(-1);
 
+	// Not getItems(), which would materialize all virtual items
 	for (TableItem item : dpiResidentItems ()) {
 		if (isDisposed()) return;
-		if (item != null && !item.isDisposed()) notifyZoomChanged(item, event);
+		if (item == null || item.isDisposed()) continue;
+		if ((style & SWT.VIRTUAL) == 0 || item.cached) {
+			notifyZoomChanged(item, event);
+		} else {
+			// Notifying would request the data, which then has to be created at the new zoom
+			item.handleDPIChange(event, scalingFactor);
+		}
 	}
 	if (isDisposed()) return;
 	for (TableColumn tableColumn : getColumns()) {

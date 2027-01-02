@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2011 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -14,8 +14,6 @@
 package org.eclipse.swt.internal.image;
 
 
-import java.util.Arrays;
-
 import org.eclipse.swt.*;
 
 final class JPEGScanHeader extends JPEGVariableSizeSegment {
@@ -25,48 +23,10 @@ public JPEGScanHeader(byte[] reference) {
 	super(reference);
 }
 
-public JPEGScanHeader(LEDataInputStream byteStream) {
-	super(byteStream);
-	initializeComponentParameters();
-}
-
-public int getApproxBitPositionHigh() {
-	return reference[(2 * getNumberOfImageComponents()) + 7] >> 4;
-}
-
-public int getApproxBitPositionLow() {
-	return reference[(2 * getNumberOfImageComponents()) + 7] & 0xF;
-}
-
-public int getEndOfSpectralSelection() {
-	return reference[(2 * getNumberOfImageComponents()) + 6];
-}
-
 public int getNumberOfImageComponents() {
 	return reference[4];
 }
 
-public int getStartOfSpectralSelection() {
-	return reference[(2 * getNumberOfImageComponents()) + 5];
-}
-
-/* Used when decoding. */
-void initializeComponentParameters() {
-	int compCount = getNumberOfImageComponents();
-	componentParameters = new int[0][];
-	for (int i = 0; i < compCount; i++) {
-		int ofs = 5 + i * 2;
-		int cid = reference[ofs] & 0xFF;
-		int dc = (reference[ofs + 1] & 0xFF) >> 4;
-		int ac = reference[ofs + 1] & 0xF;
-		if (componentParameters.length <= cid) {
-			componentParameters = Arrays.copyOf(componentParameters, cid + 1);
-		}
-		componentParameters[cid] = new int[] { dc, ac };
-	}
-}
-
-/* Used when encoding. */
 public void initializeContents() {
 	int compCount = getNumberOfImageComponents();
 	int[][] compSpecParams = componentParameters;
@@ -97,31 +57,4 @@ public void setStartOfSpectralSelection(int anInteger) {
 public int signature() {
 	return JPEGFileFormat.SOS;
 }
-
-public boolean verifyProgressiveScan() {
-	int start = getStartOfSpectralSelection();
-	int end = getEndOfSpectralSelection();
-	int low = getApproxBitPositionLow();
-	int high = getApproxBitPositionHigh();
-	int count = getNumberOfImageComponents();
-	if ((start == 0 && end == 00) || (start <= end && end <= 63)) {
-		if (low <= 13 && high <= 13 && (high == 0 || high == low + 1)) {
-			return start == 0 || (start > 0 && count == 1);
-		}
-	}
-	return false;
-}
-
-public boolean isACProgressiveScan() {
-	return getStartOfSpectralSelection() != 0 && getEndOfSpectralSelection() != 0;
-}
-
-public boolean isDCProgressiveScan() {
-	return getStartOfSpectralSelection() == 0 && getEndOfSpectralSelection() == 0;
-}
-
-public boolean isFirstScan() {
-	return getApproxBitPositionHigh() == 0;
-}
-
 }

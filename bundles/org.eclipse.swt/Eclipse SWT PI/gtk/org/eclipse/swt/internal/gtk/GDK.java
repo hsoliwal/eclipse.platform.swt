@@ -203,9 +203,6 @@ public class GDK extends OS {
 	public static final int GDK_SELECTION_NOTIFY = 19;
 	public static final int GDK_SELECTION_REQUEST = 18;
 	public static final int GDK_SHIFT_MASK = 0x1;
-	public static final int GDK_SURFACE_STATE_MINIMIZED = 1 << 1;
-	public static final int GDK_SURFACE_STATE_MAXIMIZED = 1 << 2;
-	public static final int GDK_SURFACE_STATE_FULLSCREEN = 1 << 4;
 	public static final int GDK_Shift_L = 0xffe1;
 	public static final int GDK_Shift_R = 0xffe2;
 	public static final int GDK_Scroll_Lock = 0xff14;
@@ -716,11 +713,6 @@ public class GDK extends OS {
 	/* GdkPixbuf Interaction [GTK4 only] */
 	/**
 	 * @method flags=dynamic
-	 * @param texture cast=(GdkTexture *)
-	 */
-	public static final native long gdk_pixbuf_get_from_texture(long texture);
-	/**
-	 * @method flags=dynamic
 	 * @param surface cast=(cairo_surface_t *)
 	 */
 	public static final native long gdk_pixbuf_get_from_surface(long surface, int src_x, int src_y, int width, int height);
@@ -1042,11 +1034,6 @@ public class GDK extends OS {
 	/* GdkTexture [GTK4 only] */
 	/** @param pixbuf cast=(GdkPixbuf *) */
 	public static final native long gdk_texture_new_for_pixbuf(long pixbuf);
-	/**
-	 * @param file cast=(GFile *)
-	 * @param error cast=(GError **)
-	 */
-	public static final native long gdk_texture_new_from_file(long file, long error);
 	/**
 	 * @method flags=ignore_deprecations
 	 * @param function cast=(GSourceFunc)

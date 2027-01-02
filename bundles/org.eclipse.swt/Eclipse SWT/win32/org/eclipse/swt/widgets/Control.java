@@ -16,9 +16,10 @@
 package org.eclipse.swt.widgets;
 	//FLLDCIM: HPCPOP - visibility gate; offscreen redraws become one DIRTY_PAINT bit
 	//FLLDCIM: HPCPOP - leaf 3 no-op skip; layouts re-set unchanged bounds on every resize frame
-import java.lang.reflect.*;
+import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.*;
+import java.util.function.*;
 import java.util.stream.*;
 	//FLLDCIM: rule 25 - SWT itself reports the part visibility transition of the control and its watched subtree
 import org.eclipse.swt.*;
@@ -83,6 +84,8 @@ public abstract class Control extends Widget implements Drawable {
 	Region region;
 	Font font;
 	int drawCount, foreground, background, backgroundAlpha = 255;
+	/** Nested {@link #setRedraw(boolean)} requests whose suppression was skipped, see {@link #embedsWin32Control()}. */
+	private int ignoredRedrawCount;
 	AutoscalingMode autoscalingMode = AutoscalingMode.ENABLED;
 	/* Retained planes: GPU_RETAINED in retainedBits (a mask bit set at creation) and the frame driver */
 	int retainedBits;
@@ -1025,6 +1028,36 @@ void enableDrag (boolean enabled) {
 
 void maybeEnableDarkSystemTheme() {
 	maybeEnableDarkSystemTheme(handle);
+}
+
+/**
+ * Applies the current dark theme settings of the display to this existing control.
+ */
+void updateDarkSystemTheme() {
+}
+
+/**
+ * Switches an existing border between WS_BORDER and WS_EX_CLIENTEDGE as the
+ * use_WS_BORDER settings of the display ask for.
+ *
+ * @return whether the control changed
+ */
+boolean updateBorderStyle() {
+	if ((style & SWT.BORDER) == 0) return false;
+	int bits = OS.GetWindowLong (handle, OS.GWL_STYLE);
+	int newBits = (bits & ~OS.WS_BORDER) | (widgetStyle () & OS.WS_BORDER);
+	int exBits = OS.GetWindowLong (handle, OS.GWL_EXSTYLE);
+	int newExBits = (exBits & ~OS.WS_EX_CLIENTEDGE) | (widgetExtStyle () & OS.WS_EX_CLIENTEDGE);
+	if (bits == newBits && exBits == newExBits) return false;
+	OS.SetWindowLong (handle, OS.GWL_STYLE, newBits);
+	OS.SetWindowLong (handle, OS.GWL_EXSTYLE, newExBits);
+	int flags = OS.SWP_NOMOVE | OS.SWP_NOSIZE | OS.SWP_NOZORDER | OS.SWP_NOACTIVATE | OS.SWP_FRAMECHANGED;
+	OS.SetWindowPos (handle, 0, 0, 0, 0, 0, flags);
+	return true;
+}
+
+void forEachInControlTree(Consumer<Control> action) {
+	action.accept(this);
 }
 
 void enableWidget (boolean enabled) {
@@ -2720,12 +2753,12 @@ public void pack (boolean changed) {
  */
 public boolean print (GC gc) {
 	checkWidget ();
-    if (gc == null) {
-        error(SWT.ERROR_NULL_ARGUMENT);
-    }
-    if (gc.isDisposed()) {
-        error(SWT.ERROR_INVALID_ARGUMENT);
-    }
+	if (gc == null) error (SWT.ERROR_NULL_ARGUMENT);
+	if (gc.isDisposed ()) error (SWT.ERROR_INVALID_ARGUMENT);
+	return printWindow (gc, 0);
+}
+
+boolean printWindow (GC gc, int printWindowFlags) {
 	VisibilityCatchUp.flushGeometry (this, true);
 	long topHandle = topHandle ();
 	long hdc = gc.handle;
@@ -2774,7 +2807,6 @@ public boolean print (GC gc) {
 	}
 	int flags = OS.RDW_UPDATENOW | OS.RDW_ALLCHILDREN;
 	OS.RedrawWindow (topHandle, null, 0, flags);
-	int printWindowFlags = 0;
 	/*
 	 * Undocumented flag in windows, which also allows the capturing
 	 * of GPU-drawn areas, e.g. an embedded Edge WebView2.
@@ -2840,6 +2872,8 @@ void printWidget (long hwnd, long hdc, GC gc, int printWindowFlags) {
 		}
 		int bits1 = OS.GetWindowLong (hwnd, OS.GWL_STYLE);
 		int bits2 = OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE);
+		// Only a child window can be obscured or clipped by its parents
+		if ((bits1 & OS.WS_CHILD) == 0) fixPrintWindow = false;
 		long hwndInsertAfter = OS.GetWindow (hwnd, OS.GW_HWNDPREV);
 		/*
 		* Bug in Windows.  For some reason, when GetWindow ()
@@ -4093,11 +4127,8 @@ public void setBounds (Rectangle rect) {
     }
 	int zoom = computeBoundsZoom();
 	Rectangle boundsInPixels = Win32DPIUtils.pointToPixel(rect, zoom);
-	if (rect instanceof Rectangle.OfFloat floatRect) {
-		fitInParentBounds(boundsInPixels, floatRect.getX() + floatRect.getWidth(), floatRect.getY() + floatRect.getHeight(), zoom);
-	} else {
-		fitInParentBounds(boundsInPixels, rect.x + rect.width, rect.y + rect.height, zoom);
-	}
+	Rectangle.OfFloat floatRect = Rectangle.OfFloat.from(rect);
+	fitInParentBounds(boundsInPixels, floatRect.getX() + floatRect.getWidth(), floatRect.getY() + floatRect.getHeight(), zoom);
 	setBoundsInPixels(boundsInPixels);
 }
 
@@ -4699,12 +4730,24 @@ public void setRedraw (boolean redraw) {
 	 * that will draw the whole application white when setting redraw to false and
 	 * will repaint it completely when setting it to true. This causes flickering,
 	 * which is why turning redraw off is not allowed in case this control has an
-	 * embedded application as a child.
+	 * embedded application as a child. Restoring the WS_VISIBLE bit that
+	 * WM_SETREDRAW clears is no remedy, as such a renderer repaints on that bit.
+	 * Skipped requests are therefore only counted, so that nesting stays balanced,
+	 * and the balancing request still performs the repaint that callers batching
+	 * changes rely on to see their result.
 	 *
 	 * https://github.com/eclipse-platform/eclipse.platform.swt/issues/1122
 	 */
-	if (!redraw && embedsWin32Control()) {
-		drawCount++;
+	if (!redraw && (ignoredRedrawCount > 0
+			|| (drawCount == 0 && exemptsEmbeddedWin32ControlFromRedrawSuppression ()))) {
+		ignoredRedrawCount++;
+		return;
+	}
+	if (redraw && ignoredRedrawCount > 0) {
+		if (--ignoredRedrawCount == 0) {
+			int flags = OS.RDW_ERASE | OS.RDW_FRAME | OS.RDW_INVALIDATE | OS.RDW_ALLCHILDREN;
+			OS.RedrawWindow (topHandle (), null, 0, flags);
+		}
 		return;
 	}
 
@@ -4724,35 +4767,54 @@ public void setRedraw (boolean redraw) {
         }
 	}
 	if (redraw) {
-		if (--drawCount == 0) {
-			long topHandle = topHandle ();
-			OS.SendMessage (topHandle, OS.WM_SETREDRAW, 1, 0);
-            if (handle != topHandle) {
-                OS.SendMessage(handle, OS.WM_SETREDRAW, 1, 0);
-            }
-			if ((state & HIDDEN) != 0) {
-				state &= ~HIDDEN;
-				OS.ShowWindow (topHandle, OS.SW_HIDE);
-                if (handle != topHandle) {
-                    OS.ShowWindow(handle, OS.SW_HIDE);
-                }
-			} else {
-				int flags = OS.RDW_ERASE | OS.RDW_FRAME | OS.RDW_INVALIDATE | OS.RDW_ALLCHILDREN;
-				OS.RedrawWindow (topHandle, null, 0, flags);
-				if (EffectiveVisibility.ENABLED) {
-					VisibilityCatchUp.shown (this);
-				}
-			}
-		}
+		if (--drawCount == 0) enableNativeDrawing ();
 	} else {
-		if (drawCount++ == 0) {
-			long topHandle = topHandle ();
-			OS.SendMessage (topHandle, OS.WM_SETREDRAW, 0, 0);
-            if (handle != topHandle) {
-                OS.SendMessage(handle, OS.WM_SETREDRAW, 0, 0);
-            }
-		}
+		if (drawCount++ == 0) disableNativeDrawing ();
 	}
+}
+
+/**
+ * Whether drawing stays on for this control because it embeds a native Win32
+ * control whose renderer would repaint its whole area once drawing is turned
+ * back on.
+ */
+boolean exemptsEmbeddedWin32ControlFromRedrawSuppression () {
+	return embedsWin32Control ();
+}
+
+/**
+ * Turns drawing of the native controls this control consists of back on and
+ * repaints them. Called when the outermost redraw request is balanced, so that
+ * subclasses can extend it by the native controls they add. The repaint comes
+ * last and reaches visible windows only, so an override turns its own controls
+ * back on before it calls super.
+ */
+void enableNativeDrawing () {
+	long topHandle = topHandle ();
+	OS.SendMessage (topHandle, OS.WM_SETREDRAW, 1, 0);
+	if (handle != topHandle) OS.SendMessage (handle, OS.WM_SETREDRAW, 1, 0);
+	if ((state & HIDDEN) != 0) {
+		state &= ~HIDDEN;
+		OS.ShowWindow (topHandle, OS.SW_HIDE);
+		if (handle != topHandle) OS.ShowWindow (handle, OS.SW_HIDE);
+	} else {
+		int flags = OS.RDW_ERASE | OS.RDW_FRAME | OS.RDW_INVALIDATE | OS.RDW_ALLCHILDREN;
+		OS.RedrawWindow (topHandle, null, 0, flags);
+		if (EffectiveVisibility.ENABLED) VisibilityCatchUp.shown (this);
+	}
+}
+
+/**
+ * Turns drawing of the native controls this control consists of off. Called
+ * when drawing is suppressed for the first time and the suppression is not
+ * skipped, so that subclasses can extend it by the native controls they add.
+ * Nothing is repainted here, so an override may turn its own controls off
+ * before or after it calls super.
+ */
+void disableNativeDrawing () {
+	long topHandle = topHandle ();
+	OS.SendMessage (topHandle, OS.WM_SETREDRAW, 0, 0);
+	if (handle != topHandle) OS.SendMessage (handle, OS.WM_SETREDRAW, 0, 0);
 }
 
 private boolean embedsWin32Control () {
@@ -4876,6 +4938,10 @@ private void setSize(Point size, int zoom) {
 	Rectangle currentBoundsInPixels = getBoundsInPixels();
 	Point sizeInPixels = Win32DPIUtils.pointToPixelAsSize(size, zoom);
 	Rectangle boundsInPixels = new Rectangle(currentBoundsInPixels.x, currentBoundsInPixels.y, sizeInPixels.x, sizeInPixels.y);
+	// Use the rounded integer point location (as layouts see it), not the exact
+	// fractional location; the half-pixel tolerance in fitInParentBounds accounts
+	// for location rounding and relies on whole-point child edges to separate
+	// 1-point rounding noise from real 2-point overflows.
 	Point location = Win32DPIUtils.pixelToPointAsLocation(new Point(currentBoundsInPixels.x, currentBoundsInPixels.y), zoom);
 	fitInParentBounds(boundsInPixels, location.x + size.x, location.y + size.y, zoom);
 	setSizeInPixels(boundsInPixels.width, boundsInPixels.height);
@@ -7339,9 +7405,19 @@ LRESULT wmScrollChild (long wParam, long lParam) {
  * once all its tasks have been completed.
  */
 static class DPIChangeExecution {
+	// Keeps the event loop responsive to other messages, such as the input of a drag
+	private static final Duration PROCESSING_SLICE = Duration.ofMillis(50);
+
+	private static final BiConsumer<Display, Runnable> DISPLAY_TIMER_EXEC = (display, runnable) -> display.timerExec(0, runnable);
+
 	private final Event event;
+	private final BiConsumer<Display, Runnable> timerExec;
 	private final AtomicInteger taskCount = new AtomicInteger();
 	private boolean asyncExec;
+	private final Queue<Runnable> queue = new ArrayDeque<>();
+	private final Runnable queueProcessing = this::processQueue;
+	// The display the zoom change started on, as a control disposed during it has none
+	private final Display display;
 	/**
 	 * Collects the failures of the zoom change processing of individual widgets for
 	 * the complete zoom change. A failure is reported to the exception handlers of
@@ -7352,8 +7428,15 @@ static class DPIChangeExecution {
 	private final ExceptionStash exceptions = new ExceptionStash();
 
 	private DPIChangeExecution(Event event, boolean asyncExec) {
+		this(event, asyncExec, DISPLAY_TIMER_EXEC);
+	}
+
+	// Package-private so that tests can simulate a timer that cannot be started
+	DPIChangeExecution(Event event, boolean asyncExec, BiConsumer<Display, Runnable> timerExec) {
 		this.event = event;
+		this.display = event.widget.display;
 		this.asyncExec = asyncExec;
+		this.timerExec = timerExec;
 	}
 
 	/**
@@ -7416,7 +7499,7 @@ static class DPIChangeExecution {
 			asyncExec &= (comp.layout != null);
 		}
 		if (asyncExec) {
-			DPIChangeProcessingCallback.schedule(control, operation);
+			enqueue(operation);
 		} else {
 			operation.run();
 		}
@@ -7424,54 +7507,43 @@ static class DPIChangeExecution {
 		// DPI change handling is finished
 		asyncExec = currentAsyncExec;
 	}
-}
 
-private static class DPIChangeProcessingCallback  {
-	private final Runnable operation;
-	private final long address;
-
-	private DPIChangeProcessingCallback(Control control, Runnable dpiChangeProcessing) {
-		// Has to have TIMERPROC signature, see https://learn.microsoft.com/en-us/windows/win32/api/winuser/nc-winuser-timerproc
-		Callback callback = new Callback(this, "run", void.class, new Type[] { int.class, int.class, int.class, int.class} );
-		this.operation = () -> {
-			try {
-				if (!control.isDisposed()) {
-					dpiChangeProcessing.run();
-				}
-			} finally {
-				// The callback must be released in any case, as callback slots are a
-				// limited resource and leaking them makes further scheduling fail
-				callback.dispose();
-			}
-		};
-		this.address = callback.getAddress();
+	// A Display timer, unlike asyncExec, keeps running while a shell is dragged
+	private void enqueue(Runnable operation) {
+		boolean processingScheduled = !queue.isEmpty();
+		// Never skipped for a disposed control, as the operation must still complete its task of the zoom change
+		queue.add(operation);
+		if (!processingScheduled) {
+			scheduleQueueProcessing();
+		}
 	}
 
-	@SuppressWarnings("unused") // Executed as callback method referenced by signature description
-	public void run(int hwnd, int msg , int idEvent, int dwTime) {
-		OS.KillTimer(hwnd, idEvent);
-		operation.run();
-	}
-
-	private long getAddress() {
-		return address;
-	}
-
-	static void schedule(Control control, Runnable runnable) {
+	private void processQueue() {
+		long sliceStart = System.nanoTime();
 		try {
-			DPIChangeProcessingCallback callback = new DPIChangeProcessingCallback(control, runnable);
-			OS.SetTimer(0, 0, 0, callback.getAddress());
-		} catch  (SWTError error) {
-			// In case of too many callbacks, fall back to running the operation synchronously
-			if (error.code == SWT.ERROR_NO_MORE_CALLBACKS) {
-				runnable.run();
-			} else {
-				throw error;
+			Runnable operation;
+			while (System.nanoTime() - sliceStart < PROCESSING_SLICE.toNanos() && (operation = queue.poll()) != null) {
+				operation.run();
+			}
+		} finally {
+			// Also when an operation failed, so that the remaining widgets are adapted
+			if (!queue.isEmpty() && !display.isDisposed()) {
+				scheduleQueueProcessing();
 			}
 		}
-
 	}
 
+	private void scheduleQueueProcessing() {
+		try {
+			timerExec.accept(display, queueProcessing);
+		} catch (SWTError error) {
+			// Without a timer the zoom change would never complete
+			Runnable operation;
+			while ((operation = queue.poll()) != null) {
+				operation.run();
+			}
+		}
+	}
 }
 
 void sendZoomChangedEvent(Event event, Shell shell) {

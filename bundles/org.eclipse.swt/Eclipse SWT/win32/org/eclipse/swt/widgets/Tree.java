@@ -1456,6 +1456,14 @@ private void extendToRow (RECT rect, RECT clientRect) {
 	}
 }
 
+/*
+* Windows sets the disabled color into the HDC of a disabled tree,
+* so a custom background has to be used explicitly.
+*/
+int getItemBackgroundPixel (long hDC) {
+	return !OS.IsWindowEnabled (handle) && hasCustomBackground () ? getBackgroundPixel () : OS.GetBkColor (hDC);
+}
+
 LRESULT CDDS_ITEMPOSTPAINT (NMTVCUSTOMDRAW nmcd, long wParam, long lParam) {
     if (ignoreCustomDraw) {
         return null;
@@ -1703,7 +1711,7 @@ LRESULT CDDS_ITEMPOSTPAINT (NMTVCUSTOMDRAW nmcd, long wParam, long lParam) {
 						GCData data = new GCData ();
 						data.device = display;
 						data.foreground = OS.GetTextColor (hDC);
-						data.background = OS.GetBkColor (hDC);
+						data.background = getItemBackgroundPixel (hDC);
 						if (!selected || (style & SWT.FULL_SELECTION) == 0) {
                             if (clrText != -1) {
                                 data.foreground = clrText;
@@ -1959,7 +1967,7 @@ LRESULT CDDS_ITEMPOSTPAINT (NMTVCUSTOMDRAW nmcd, long wParam, long lParam) {
 				data.device = display;
 				data.font = item.getFont (index);
 				data.foreground = OS.GetTextColor (hDC);
-				data.background = OS.GetBkColor (hDC);
+				data.background = getItemBackgroundPixel (hDC);
 				if (selected && (style & SWT.FULL_SELECTION) != 0) {
                     if (selectionForeground != -1) {
                         data.foreground = selectionForeground;
@@ -2199,7 +2207,7 @@ LRESULT CDDS_ITEMPREPAINT (NMTVCUSTOMDRAW nmcd, long wParam, long lParam) {
 			if (clrSortBk != -1) {
 				drawBackground (hDC, cellRect, clrSortBk, 0, 0);
 			} else {
-				if (OS.IsWindowEnabled (handle) || findImageControl () != null) {
+				if (OS.IsWindowEnabled (handle) || findImageControl () != null || hasCustomBackground ()) {
 					drawBackground (hDC, rect);
 				} else {
 					fillBackground (hDC, OS.GetBkColor (hDC), rect);
@@ -2213,7 +2221,7 @@ LRESULT CDDS_ITEMPREPAINT (NMTVCUSTOMDRAW nmcd, long wParam, long lParam) {
 			} else {
 				data.foreground = OS.GetTextColor (hDC);
 			}
-			data.background = OS.GetBkColor (hDC);
+			data.background = getItemBackgroundPixel (hDC);
 			if (!selected) {
                 if (clrText != -1) {
                     data.foreground = clrText;
@@ -4145,6 +4153,7 @@ void enableWidget (boolean enabled) {
 	updateFullSelection ();
 }
 
+/** @param index receives, if a cell is found, the index of the column holding it, not its position in the column order. */
 boolean findCell (int x, int y, TreeItem [] item, int [] index, RECT [] cellRect, RECT [] itemRect) {
 	boolean found = false;
 	TVHITTESTINFO lpht = new TVHITTESTINFO ();
@@ -4173,14 +4182,13 @@ boolean findCell (int x, int y, TreeItem [] item, int [] index, RECT [] cellRect
 		if (hwndHeader != 0 && columnCount !=0) {
 			order = getColumnOrder();
 		}
-		index [0] = 0;
 		boolean quit = false;
-		while (index [0] < count && !quit) {
-			long hFont = item [0].fontHandle (order [index [0]]);
-            if (hFont != -1) {
-                hFont = OS.SelectObject(hDC, hFont);
-            }
-			cellRect [0] = item [0].getBounds (order [index [0]], true, false, true, false, true, hDC);
+		int position = 0;
+		while (position < count && !quit) {
+			index [0] = order [position];
+			long hFont = item [0].fontHandle (index [0]);
+			if (hFont != -1) hFont = OS.SelectObject (hDC, hFont);
+			cellRect [0] = item [0].getBounds (index [0], true, false, true, false, true, hDC);
 			if (cellRect [0].left > rect.right) {
 				quit = true;
 			} else {
@@ -4189,10 +4197,8 @@ boolean findCell (int x, int y, TreeItem [] item, int [] index, RECT [] cellRect
 					if (isCustomToolTip ()) {
 						int state = (int)OS.SendMessage (handle, OS.TVM_GETITEMSTATE, lpht.hItem, OS.TVIS_SELECTED);
 						int detail = (state & OS.TVIS_SELECTED) != 0 ? SWT.SELECTED : 0;
-						Event event = sendMeasureItemEvent (item [0], order [index [0]], hDC, detail);
-                        if (isDisposed() || item [0].isDisposed()) {
-                            break;
-                        }
+						Event event = sendMeasureItemEvent (item [0], index [0], hDC, detail);
+						if (isDisposed () || item [0].isDisposed ()) break;
 						Rectangle boundsInPixels = Win32DPIUtils.pointToPixel(event.getBounds(), getAutoscalingZoom());
 						itemRect [0] = new RECT ();
 						itemRect [0].left = boundsInPixels.x;
@@ -4200,7 +4206,7 @@ boolean findCell (int x, int y, TreeItem [] item, int [] index, RECT [] cellRect
 						itemRect [0].top = boundsInPixels.y;
 						itemRect [0].bottom = boundsInPixels.y + boundsInPixels.height;
 					} else {
-						itemRect [0] = item [0].getBounds (order [index [0]], true, true, false, false, false, hDC);
+						itemRect [0] = item [0].getBounds (index [0], true, true, false, false, false, hDC);
 					}
                     if (itemRect [0].right > cellRect [0].right) {
                         found = true;
@@ -4208,12 +4214,8 @@ boolean findCell (int x, int y, TreeItem [] item, int [] index, RECT [] cellRect
 					quit = true;
 				}
 			}
-            if (hFont != -1) {
-                OS.SelectObject(hDC, hFont);
-            }
-            if (!found) {
-                index [0]++;
-            }
+			if (hFont != -1) OS.SelectObject (hDC, hFont);
+			if (!found) position++;
 		}
         if (newFont != 0) {
             OS.SelectObject(hDC, oldFont);
@@ -5422,6 +5424,12 @@ boolean isItemSelected (NMTVCUSTOMDRAW nmcd) {
 }
 
 @Override
+boolean updateBorderStyle () {
+	// always WS_BORDER, on hwndParent when there are columns
+	return false;
+}
+
+@Override
 boolean isUseWsBorder () {
 	return true;
 }
@@ -6421,6 +6429,18 @@ public void setColumnOrder (int [] order) {
 			}
 		}
 	}
+}
+
+@Override
+void updateDarkSystemTheme() {
+	boolean dark = display.useDarkModeExplorerTheme;
+	/* The tree itself uses the Explorer theme in light mode as well */
+	OS.AllowDarkModeForWindow(handle, dark);
+	OS.SetWindowTheme(handle, Display.EXPLORER, null);
+	applyDarkSystemTheme(hwndParent, dark);
+	applyDarkSystemTheme(hwndHeader, dark);
+	applyDarkSystemTheme(headerToolTipHandle, dark);
+	applyDarkSystemTheme(itemToolTipHandle, dark);
 }
 
 void setCheckboxImageList () {
@@ -7430,15 +7450,11 @@ String toolTipText (NMTTDISPINFO hdr) {
 		RECT [] cellRect = new RECT [1], itemRect = new RECT [1];
 		if (findCell (pt.x, pt.y, item, index, cellRect, itemRect)) {
 			String text = null;
-			int[] columnOrder = getColumnOrder();
-			int orderedIndex = columnOrder.length != 0 ? columnOrder [index[0]] : index[0];
-			if (orderedIndex == 0) {
+			if (index [0] == 0) {
 				text = item [0].text;
 			} else {
 				String[] strings = item [0].strings;
-                if (strings != null) {
-                    text = strings [orderedIndex];
-                }
+				if (strings != null) text = strings [index [0]];
 			}
             //TEMPORARY CODE
             if (isCustomToolTip()) {
@@ -9982,7 +9998,8 @@ LRESULT wmNotifyHeader (NMHDR hdr, long wParam, long lParam) {
 						OS.SelectObject (nmcd.hdc, oldPen);
 						OS.DeleteObject (pen);
 
-						pen = OS.CreatePen (OS.PS_SOLID, getGridLineWidthInPixels(), OS.GetSysColor(OS.COLOR_3DFACE));
+						int lineColor = (display.tableHeaderLinePixel != -1) ? display.tableHeaderLinePixel : OS.GetSysColor(OS.COLOR_3DFACE);
+						pen = OS.CreatePen (OS.PS_SOLID, getGridLineWidthInPixels(), lineColor);
 						oldPen = OS.SelectObject (nmcd.hdc, pen);
 						/* To differentiate headers, always draw header column separator. */
 						OS.Polyline(nmcd.hdc, new int[] {rects[i].right-1, rects[i].top, rects[i].right-1, rects[i].bottom}, 2);
@@ -10314,6 +10331,7 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 					OS.POINTSTOPOINT (pt, pos);
 					OS.ScreenToClient (handle, pt);
 					if (findCell (pt.x, pt.y, item, index, cellRect, itemRect)) {
+						boolean firstColumn = index [0] == getFirstColumnIndex ();
 						long hDC = OS.GetDC (handle);
 						long hFont = item [0].fontHandle (index [0]);
                         if (hFont == -1) {
@@ -10337,6 +10355,9 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 						}
 						if (drawForeground) {
 							int nSavedDC = OS.SaveDC (nmcd.hdc);
+							// The tooltip was sized from a measurement taken with the cell's own font, so the text
+							// has to be drawn with it as well; RestoreDC reverts the selection.
+							OS.SelectObject (nmcd.hdc, hFont);
 							int gridWidth = getLinesVisible () ? getGridLineWidthInPixels() : 0;
 							RECT insetRect = toolTipInset (cellRect [0]);
 							OS.SetWindowOrgEx (nmcd.hdc, insetRect.left, insetRect.top, null);
@@ -10344,14 +10365,12 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 							data.device = display;
 							data.foreground = OS.GetTextColor (nmcd.hdc);
 							data.background = OS.GetBkColor (nmcd.hdc);
-							data.font = Font.win32_new (display, hFont);
+							data.font = SWTFontProvider.getFont (display, hFont, nativeZoom);
 							GC gc = createNewGC(nmcd.hdc, data);
 							int x = cellRect [0].left + INSET;
-                            if (index [0] != 0) {
-                                x -= gridWidth;
-                            }
+							if (!firstColumn) x -= gridWidth;
 							Image image = item [0].getImage (index [0]);
-							if (image != null || index [0] == 0) {
+							if (image != null || firstColumn) {
 								Point size = getImageSize ();
 								RECT imageRect = item [0].getBounds (index [0], false, true, false, false, false, hDC);
                                 if (imageList == null) {
@@ -10360,7 +10379,7 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 								if (image != null) {
 									int zoom = getAutoscalingZoom();
 									gc.drawImage (image, DPIUtil.pixelToPoint(x, zoom), DPIUtil.pixelToPoint(imageRect.top, zoom), DPIUtil.pixelToPoint(size.x, zoom), DPIUtil.pixelToPoint(size.y, zoom));
-									x += INSET + (index [0] == 0 ? 1 : 0);
+									x += INSET + (firstColumn ? 1 : 0);
 								}
 								x += size.x;
 							} else {
@@ -10410,6 +10429,7 @@ void handleDPIChange(Event event, float scalingFactor) {
 	ignoreCustomDraw = true;
 	try {
 		super.handleDPIChange(event, scalingFactor);
+		// A listener of a child may have disposed this widget while it was adapted
 		if (isDisposed()) return;
 		Display display = getDisplay();
 		// Reset ImageList
@@ -10434,8 +10454,15 @@ void handleDPIChange(Event event, float scalingFactor) {
 			notifyZoomChanged(treeColumn, event);
 			if (isDisposed()) return;
 		}
-		for (TreeItem item : modelChildren(null, false)) {
-			notifyZoomChanged(item, event);
+		// Flat instead of descending via getItems(), which would materialize all virtual items
+		for (TreeItem item : items) {
+			if (item == null || item.isDisposed()) continue;
+			if ((style & SWT.VIRTUAL) == 0 || item.cached) {
+				notifyZoomChanged(item, event);
+			} else {
+				// Notifying would request the data, which then has to be created at the new zoom
+				item.handleDPIChange(event, scalingFactor);
+			}
 			if (isDisposed()) return;
 		}
 	

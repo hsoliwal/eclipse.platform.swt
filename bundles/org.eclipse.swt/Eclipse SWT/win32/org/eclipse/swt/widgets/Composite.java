@@ -15,6 +15,8 @@
 package org.eclipse.swt.widgets;
 	//FLLDCIM: HPCPOP - visibility gate; hidden composites keep LAYOUT_NEEDED and catch up once
 
+import java.util.function.*;
+
 import org.eclipse.swt.*;
 import org.eclipse.swt.graphics.*;
 import org.eclipse.swt.internal.*;
@@ -180,6 +182,14 @@ Control [] _getChildren () {
 	Control [] newChildren = new Control [index];
 	System.arraycopy (children, 0, newChildren, 0, index);
 	return newChildren;
+}
+
+@Override
+void forEachInControlTree(Consumer<Control> action) {
+	super.forEachInControlTree(action);
+	for (Control child : _getChildren()) {
+		child.forEachInControlTree(action);
+	}
 }
 
 Control [] _getTabList () {
@@ -2355,8 +2365,10 @@ void handleDPIChange(Event event, float scalingFactor) {
 		// subtree from being adapted
 		stashZoomChangeFailure(event, ex);
 	}
+	// Read before the loop, as a child's listener may dispose this composite
+	Shell shell = getShell();
 	for (Control child : _getChildren()) {
-		child.sendZoomChangedEvent(event, getShell());
+		child.sendZoomChangedEvent(event, shell);
 	}
 }
 }

@@ -18,7 +18,7 @@
   <parent>
     <groupId>org.eclipse</groupId>
     <artifactId>eclipse-platform-parent</artifactId>
-    <version>4.42.0-SNAPSHOT</version>
+    <version>4.43.0-SNAPSHOT</version>
     <relativePath>../eclipse-platform-parent</relativePath>
   </parent>
 
@@ -29,6 +29,8 @@
   <properties>
     <tycho.scmUrl>scm:git:https://github.com/eclipse-platform/eclipse.platform.swt.git</tycho.scmUrl>
     <os-jvm-flags></os-jvm-flags>
+    <!-- Compiler warnings fail the build; pass -Dmaven.compiler.failOnWarning=false to allow them locally -->
+    <maven.compiler.failOnWarning>true</maven.compiler.failOnWarning>
 
     <!-- for sonarcloud: -->
     <!-- needs to be adapted on every fork: <sonar.organization>eclipse-platform</sonar.organization> -->
@@ -483,8 +485,8 @@ Test report summaries (first 20 reports, first 12 lines each) and the build log 
             </dependency>
             <dependency>
               <groupId>org.eclipse.platform</groupId>
-              <artifactId>org.eclipse.jface</artifactId>
-              <version>3.39.100</version>
+              <artifactId>org.eclipse.swt</artifactId>
+              <version>3.134.0</version>
             </dependency>
           </dependencies>
         </plugin>
